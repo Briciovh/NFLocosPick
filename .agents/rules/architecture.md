@@ -16,7 +16,7 @@ Mirrors CLAUDE.md's "Project Overview" / "Build & Test Commands" / "Target Archi
 
 ## Build & Test Commands
 
-All commands run from the repo root. On Windows use `gradlew.bat`; on Mac/Linux use `./gradlew`.
+All commands run from the repo root. On Windows use `gradlew.bat`; on Mac/Linux use `./gradlew`. If macOS reports `permission denied`, run `sh ./gradlew <task>`.
 
 ```bash
 # Build debug APK

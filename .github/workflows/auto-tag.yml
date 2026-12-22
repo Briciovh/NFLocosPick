@@ -24,7 +24,8 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      # Bump is driven by the merged branch's prefix: feature/* -> minor,
+      # Bump is driven by the merged branch's prefix: release/*, refactor/*,
+      # mayor/* and major/* -> major (minor and patch reset to 0), feature/* -> minor,
       # everything else (fix/*, chore/*, docs/*, ...) -> patch. "Latest"
       # considers both v-prefixed and bare semver tags (this repo has a
       # legacy bare "1.2.0" tag with a Release attached), but new tags are
@@ -44,6 +45,11 @@ jobs:
           patch=$(echo "$version" | cut -d. -f3)
 
           case "$HEAD_REF" in
+            release/*|refactor/*|mayor/*|major/*)
+              major=$((major + 1))
+              minor=0
+              patch=0
+              ;;
             feature/*)
               minor=$((minor + 1))
               patch=0

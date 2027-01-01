@@ -15,8 +15,6 @@ hilt = "2.60.1"
 ksp = "2.3.11"
 firebaseBom = "34.17.0"
 navigationCompose = "2.9.8"
-retrofit = "3.0.0"
-okhttp = "5.4.0"
 coil = "3.5.0"
 datastore = "1.2.1"
 credentialManager = "1.6.0"
@@ -62,10 +60,6 @@ firebase-functions = { group = "com.google.firebase", name = "firebase-functions
 firebase-storage = { group = "com.google.firebase", name = "firebase-storage" }
 # Navigation
 androidx-navigation-compose = { group = "androidx.navigation", name = "navigation-compose", version.ref = "navigationCompose" }
-# Network
-retrofit = { group = "com.squareup.retrofit2", name = "retrofit", version.ref = "retrofit" }
-retrofit-gson = { group = "com.squareup.retrofit2", name = "converter-gson", version.ref = "retrofit" }
-okhttp-logging = { group = "com.squareup.okhttp3", name = "logging-interceptor", version.ref = "okhttp" }
 # Image loading
 coil-compose        = { group = "io.coil-kt.coil3", name = "coil-compose",        version.ref = "coil" }
 coil-network-okhttp = { group = "io.coil-kt.coil3", name = "coil-network-okhttp", version.ref = "coil" }
@@ -94,7 +88,6 @@ mockk                    = { group = "io.mockk",                     name = "moc
 mockk-android            = { group = "io.mockk",                     name = "mockk-android",              version.ref = "mockk"         }
 turbine                  = { group = "app.cash.turbine",             name = "turbine",                    version.ref = "turbine"       }
 kotlinx-coroutines-test  = { group = "org.jetbrains.kotlinx",       name = "kotlinx-coroutines-test",    version.ref = "coroutinesTest" }
-mockwebserver            = { group = "com.squareup.okhttp3",         name = "mockwebserver",              version.ref = "okhttp"        }
 truth                    = { group = "com.google.truth",             name = "truth",                      version.ref = "truth"         }
 robolectric              = { group = "org.robolectric",              name = "robolectric",                version.ref = "robolectric"   }
 hilt-android-testing     = { group = "com.google.dagger",            name = "hilt-android-testing",       version.ref = "hilt"          }

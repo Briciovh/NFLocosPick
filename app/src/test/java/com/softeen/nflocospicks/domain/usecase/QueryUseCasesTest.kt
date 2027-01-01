@@ -6,6 +6,7 @@ import com.softeen.nflocospicks.domain.model.GameStatus
 import com.softeen.nflocospicks.domain.model.Group
 import com.softeen.nflocospicks.domain.model.LeaderboardEntry
 import com.softeen.nflocospicks.domain.model.Pick
+import com.softeen.nflocospicks.domain.model.ScheduleWeek
 import com.softeen.nflocospicks.domain.model.SeasonType
 import com.softeen.nflocospicks.domain.model.WeekHistoryEntry
 import com.softeen.nflocospicks.domain.repository.GroupRepository
@@ -38,27 +39,21 @@ class QueryUseCasesTest {
     )
 
     @Test
-    fun `GetCurrentWeekGamesUseCase returns the repository games for the group`() = runBlocking {
+    fun `ObserveCurrentWeekUseCase re-emits the repository flow for the group`() = runBlocking {
         val repo = mockk<ScheduleRepository>()
-        val games = listOf(game("1"), game("2"))
-        coEvery { repo.getCurrentWeekGames("g1") } returns games
+        val week = ScheduleWeek("2025-week-01", SeasonType.REGULAR, 1, listOf(game("1")))
+        every { repo.observeCurrentWeek("g1") } returns flowOf(week)
 
-        val result = GetCurrentWeekGamesUseCase(repo).invoke("g1")
-
-        assertThat(result).isEqualTo(games)
-        coVerify(exactly = 1) { repo.getCurrentWeekGames("g1") }
+        assertThat(ObserveCurrentWeekUseCase(repo).invoke("g1").first()).isEqualTo(week)
     }
 
     @Test
-    fun `GetGamesForWeekUseCase forwards seasonType and weekNumber`() = runBlocking {
+    fun `ObserveWeekUseCase forwards seasonType and weekNumber`() = runBlocking {
         val repo = mockk<ScheduleRepository>()
-        val games = listOf(game("1"))
-        coEvery { repo.getGamesForWeek(SeasonType.PRESEASON, 3) } returns games
+        val week = ScheduleWeek("2025-pre-week-03", SeasonType.PRESEASON, 3, listOf(game("1")))
+        every { repo.observeWeek(SeasonType.PRESEASON, 3) } returns flowOf(week)
 
-        val result = GetGamesForWeekUseCase(repo).invoke(SeasonType.PRESEASON, 3)
-
-        assertThat(result).isEqualTo(games)
-        coVerify(exactly = 1) { repo.getGamesForWeek(SeasonType.PRESEASON, 3) }
+        assertThat(ObserveWeekUseCase(repo).invoke(SeasonType.PRESEASON, 3).first()).isEqualTo(week)
     }
 
     @Test
@@ -100,14 +95,13 @@ class QueryUseCasesTest {
     }
 
     @Test
-    fun `GetWeekPicksUseCase forwards groupId weekId userId and returns the pick map`() = runBlocking {
+    fun `ObserveWeekPicksUseCase forwards groupId weekId userId and returns the pick map`() = runBlocking {
         val repo = mockk<PickRepository>()
         val picks = mapOf("401" to Pick("401", "KC", isCorrect = null, scoredAt = null))
-        coEvery { repo.getPicksForWeek("g1", "2025-week-01", "u1") } returns picks
+        every { repo.observeWeekPicks("g1", "2025-week-01", "u1") } returns flowOf(picks)
 
-        val result = GetWeekPicksUseCase(repo).invoke("g1", "2025-week-01", "u1")
+        val result = ObserveWeekPicksUseCase(repo).invoke("g1", "2025-week-01", "u1").first()
 
         assertThat(result).isEqualTo(picks)
-        coVerify(exactly = 1) { repo.getPicksForWeek("g1", "2025-week-01", "u1") }
     }
 }

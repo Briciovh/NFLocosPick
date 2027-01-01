@@ -1,6 +1,7 @@
 package com.softeen.nflocospicks.domain.repository
 
 import com.softeen.nflocospicks.domain.model.Pick
+import kotlinx.coroutines.flow.Flow
 
 interface PickRepository {
     /**
@@ -15,13 +16,10 @@ interface PickRepository {
         teamAbbr: String
     )
 
-    /**
-     * Retorna un mapa de gameId → Pick con todos los picks del usuario
-     * para la semana dada. Mapa vacío si no hay picks aún.
-     */
-    suspend fun getPicksForWeek(
+    /** Picks del usuario para la semana, con su resultado cuando ya se puntuó. */
+    fun observeWeekPicks(
         groupId: String,
         weekId: String,
         userId: String
-    ): Map<String, Pick>
+    ): Flow<Map<String, Pick>>
 }

@@ -3,25 +3,30 @@ package com.softeen.nflocospicks.presentation.picks
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.softeen.nflocospicks.R
 import com.softeen.nflocospicks.analytics.AppEvent
 import com.softeen.nflocospicks.analytics.AppLogger
 import com.softeen.nflocospicks.data.mock.MockDataProvider
 import com.softeen.nflocospicks.domain.model.Game
 import com.softeen.nflocospicks.domain.model.GameStatus
 import com.softeen.nflocospicks.domain.model.NflSeasonCalendar
+import com.softeen.nflocospicks.domain.model.Pick
+import com.softeen.nflocospicks.domain.model.ScheduleWeek
 import com.softeen.nflocospicks.domain.model.SeasonType
 import com.softeen.nflocospicks.domain.repository.MockSessionRepository
 import com.softeen.nflocospicks.domain.repository.UserPreferencesRepository
 import com.softeen.nflocospicks.domain.repository.UserRepository
-import com.softeen.nflocospicks.domain.usecase.GetCurrentWeekGamesUseCase
-import com.softeen.nflocospicks.domain.usecase.GetGamesForWeekUseCase
-import com.softeen.nflocospicks.domain.usecase.GetWeekPicksUseCase
+import com.softeen.nflocospicks.domain.usecase.ObserveCurrentWeekUseCase
+import com.softeen.nflocospicks.domain.usecase.ObserveWeekUseCase
+import com.softeen.nflocospicks.domain.usecase.ObserveWeekPicksUseCase
 import com.softeen.nflocospicks.domain.usecase.ScoreWeekPicksUseCase
 import com.softeen.nflocospicks.domain.usecase.SubmitPickUseCase
 import com.softeen.nflocospicks.presentation.common.nflTeamNameByAbbr
 import com.softeen.nflocospicks.presentation.theme.IconScaleOption
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -29,21 +34,25 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import timber.log.Timber
 import javax.inject.Inject
 
-private const val AUTO_REFRESH_INTERVAL_MS = 5 * 60 * 1000L
+private const val LOCK_TICK_MS = 60 * 1000L
 
 @HiltViewModel
 class PickViewModel @Inject constructor(
-    private val getCurrentWeekGamesUseCase: GetCurrentWeekGamesUseCase,
-    private val getGamesForWeekUseCase:     GetGamesForWeekUseCase,
-    private val getWeekPicksUseCase:        GetWeekPicksUseCase,
+    private val observeCurrentWeekUseCase: ObserveCurrentWeekUseCase,
+    private val observeWeekUseCase:     ObserveWeekUseCase,
+    private val observeWeekPicksUseCase:        ObserveWeekPicksUseCase,
     private val submitPickUseCase:          SubmitPickUseCase,
     private val scoreWeekPicksUseCase:      ScoreWeekPicksUseCase,
     private val userRepository:             UserRepository,
@@ -66,7 +75,7 @@ class PickViewModel @Inject constructor(
     private val _selectedWeekIndex = MutableStateFlow(NflSeasonCalendar.DEFAULT_INDEX)
     val selectedWeekIndex: StateFlow<Int> = _selectedWeekIndex.asStateFlow()
 
-    // Semana que ESPN reporta como "la actual" — null hasta resolverla. Se usa
+    // Semana que el servidor reporta como "la actual" — null hasta resolverla. Se usa
     // para saber si el botón de sync (que solo puntúa la semana actual en el
     // Cloud Function) tiene sentido en el tab que se está viendo.
     private val _currentWeekIndex = MutableStateFlow<Int?>(null)
@@ -76,135 +85,141 @@ class PickViewModel @Inject constructor(
         .map { IconScaleOption.fromKey(it.iconScalePreference) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), IconScaleOption.GRANDE)
 
-    // Cache en memoria por índice de tab — evitar re-pedir a ESPN cada vez que
-    // el usuario va y viene entre semanas ya visitadas en esta sesión.
-    private val weekCache = mutableMapOf<Int, PickUiState.Success>()
+    // Semana vigente (para marcar su tab y mantener el resumen del historial) y
+    // semana visible, cada una con sus listeners.
+    private var currentWeekJob: Job? = null
+    private var weekJob: Job? = null
+    private var userChoseWeek = false
 
     init {
         if (groupId == MockDataProvider.MOCK_GROUP_ID) observeMockPicks()
         else {
-            resolveCurrentWeekAndLoad()
-            startAutoRefresh()
+            observeCurrentWeek()
+            startLockTicker()
         }
     }
 
     // ── Ruta real ─────────────────────────────────────────────────────────────
 
-    // Resuelve qué tab es "la semana actual" (vía el rango de fechas de
-    // getCurrentWeekGamesUseCase) y la muestra. En temporada muerta ESPN no
-    // devuelve juegos "actuales" — cae al tab por defecto (Semana 1 regular).
-    private fun resolveCurrentWeekAndLoad() {
-        val userId = userRepository.getCurrentUser()?.uid ?: return
-        viewModelScope.launch {
-            _uiState.value = PickUiState.Loading
-            try {
-                val games = getCurrentWeekGamesUseCase(groupId)
-                val first = games.firstOrNull()
-                val resolvedIndex = first?.let { NflSeasonCalendar.indexOf(it.seasonType, it.weekNumber) } ?: -1
-                if (resolvedIndex >= 0) {
-                    _currentWeekIndex.value = resolvedIndex
-                    _selectedWeekIndex.value = resolvedIndex
-                    publish(resolvedIndex, buildSuccess(games, userId))
-                } else {
-                    _selectedWeekIndex.value = NflSeasonCalendar.DEFAULT_INDEX
-                    loadWeek(NflSeasonCalendar.DEFAULT_INDEX, showLoading = true)
+    // Si no se puede resolver la semana vigente se muestra un error: nunca se
+    // cae en silencio a otra semana.
+    private fun observeCurrentWeek() {
+        currentWeekJob?.cancel()
+        currentWeekJob = viewModelScope.launch {
+            observeCurrentWeekUseCase(groupId)
+                .catch { e ->
+                    Timber.w(e, "No se pudo resolver la semana actual")
+                    if (weekJob == null) showLoadError()
                 }
-            } catch (e: Exception) {
-                Timber.w(e, "No se pudo resolver la semana actual, cae al tab por default")
-                _selectedWeekIndex.value = NflSeasonCalendar.DEFAULT_INDEX
-                loadWeek(NflSeasonCalendar.DEFAULT_INDEX, showLoading = true)
-            }
+                .collect { week ->
+                    val index = NflSeasonCalendar.indexOf(week.seasonType, week.weekNumber)
+                    if (index < 0) {
+                        if (weekJob == null) showLoadError()
+                        return@collect
+                    }
+                    _currentWeekIndex.value = index
+                    // La primera respuesta puede venir de una caché de la semana pasada:
+                    // mientras el usuario no elija tab, se sigue a la vigente.
+                    if (!userChoseWeek && (weekJob == null || index != _selectedWeekIndex.value)) showWeek(index)
+                }
         }
     }
 
-    // Retry (botón en el estado de error): reintenta resolver la semana
-    // actual si nunca se resolvió, o recarga la semana seleccionada.
+    private fun showLoadError() {
+        _uiState.value = PickUiState.Error(messageRes = R.string.picks_load_error)
+    }
+
+    // Retry (botón en el estado de error).
     fun loadData() {
         if (groupId == MockDataProvider.MOCK_GROUP_ID) return
-        if (_currentWeekIndex.value == null) resolveCurrentWeekAndLoad()
-        else loadWeek(_selectedWeekIndex.value, showLoading = true)
+        if (_currentWeekIndex.value != null) {
+            showWeek(_selectedWeekIndex.value)
+            return
+        }
+        weekJob?.cancel()
+        weekJob = null
+        _uiState.value = PickUiState.Loading
+        if (userChoseWeek) showWeek(_selectedWeekIndex.value)
+        observeCurrentWeek()
     }
 
     fun onWeekSelected(index: Int) {
-        if (groupId == MockDataProvider.MOCK_GROUP_ID || index == _selectedWeekIndex.value) return
-        _selectedWeekIndex.value = index
+        if (groupId == MockDataProvider.MOCK_GROUP_ID) return
+        if (index == _selectedWeekIndex.value && weekJob != null) return
+        userChoseWeek = true
         val week = NflSeasonCalendar.WEEKS[index]
         logger.logEvent(AppEvent.WeekTabSelected(groupId, week.seasonType.name, week.weekNumber))
-        val cached = weekCache[index]
-        // Una vez cacheada, una semana se confía tal cual al volver a ella — no
-        // se revalida en silencio. Revalidar acá pisaría un pick optimista que
-        // el usuario acaba de hacer con lo que getWeekPicksUseCase todavía lee
-        // de Firestore (que puede no reflejar la escritura recién hecha). El
-        // auto-refresh y el pull-to-refresh siguen refrescando la semana
-        // visible con el tiempo.
-        if (cached != null) _uiState.value = cached
-        else loadWeek(index, showLoading = true)
+        showWeek(index)
     }
 
-    // Pull-to-refresh y auto-refresh: re-consulta la semana SELECCIONADA sin
-    // ocultar lo que ya se está mostrando.
-    fun refresh(manual: Boolean = true) {
+    // Pull-to-refresh: vuelve a suscribirse sin ocultar lo que ya se muestra.
+    fun refresh() {
         if (groupId == MockDataProvider.MOCK_GROUP_ID) return
-        if (_uiState.value !is PickUiState.Success) return
-        if (manual) logger.logEvent(AppEvent.PickRefresh(groupId))
-        loadWeek(_selectedWeekIndex.value, showLoading = false, manual = manual)
+        val current = _uiState.value as? PickUiState.Success ?: return
+        logger.logEvent(AppEvent.PickRefresh(groupId))
+        _uiState.value = current.copy(isRefreshing = true)
+        showWeek(_selectedWeekIndex.value, isRefresh = true)
     }
 
-    private fun loadWeek(index: Int, showLoading: Boolean, manual: Boolean = true) {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun showWeek(index: Int, isRefresh: Boolean = false) {
         val userId = userRepository.getCurrentUser()?.uid ?: return
         val week = NflSeasonCalendar.WEEKS[index]
-        viewModelScope.launch {
-            if (showLoading) {
-                if (_selectedWeekIndex.value == index) _uiState.value = PickUiState.Loading
-            } else {
-                markRefreshing(index, true)
-            }
-            try {
-                val games = getGamesForWeekUseCase(week.seasonType, week.weekNumber)
-                publish(index, buildSuccess(games, userId))
-            } catch (e: Exception) {
-                if (showLoading) {
-                    if (_selectedWeekIndex.value == index) {
-                        _uiState.value = PickUiState.Error(e.message ?: "Error al cargar los partidos")
-                    }
-                } else {
-                    Timber.w(e, "No se pudo refrescar la semana (no fatal)")
-                    if (!manual) logger.logEvent(AppEvent.PickAutoRefreshFailed(groupId))
-                    markRefreshing(index, false)
+        weekJob?.cancel()
+        _selectedWeekIndex.value = index
+        if (!isRefresh) _uiState.value = PickUiState.Loading
+
+        // Un fallo antes de la primera respuesta de un pull-to-refresh no cuenta como automático.
+        var awaitingManualRefresh = isRefresh
+        weekJob = viewModelScope.launch {
+            val schedule = observeWeekUseCase(week.seasonType, week.weekNumber)
+            // Los listeners de picks dependen solo del weekId, no de cada marcador.
+            val picks = schedule
+                .map { it.weekId }
+                .distinctUntilChanged()
+                .flatMapLatest { weekId ->
+                    if (weekId.isEmpty()) flowOf(emptyMap())
+                    else observeWeekPicksUseCase(groupId, weekId, userId)
                 }
-            }
+            combine(schedule, picks, ::buildSuccess)
+                .catch { e ->
+                    Timber.w(e, "No se pudieron cargar los partidos")
+                    val current = _uiState.value as? PickUiState.Success
+                    if (current == null) showLoadError()
+                    else {
+                        _uiState.value = current.copy(isRefreshing = false)
+                        if (!awaitingManualRefresh) logger.logEvent(AppEvent.PickAutoRefreshFailed(groupId))
+                    }
+                }
+                .collect { state ->
+                    awaitingManualRefresh = false
+                    _uiState.value = state
+                }
         }
     }
 
-    private suspend fun buildSuccess(games: List<Game>, userId: String): PickUiState.Success {
-        val weekId = games.firstOrNull()?.weekId ?: ""
-        val isPreseason = games.firstOrNull()?.seasonType == SeasonType.PRESEASON
-        val picks = if (weekId.isNotEmpty()) getWeekPicksUseCase(groupId, weekId, userId) else emptyMap()
+    private fun buildSuccess(week: ScheduleWeek, picks: Map<String, Pick>): PickUiState.Success {
         val now = System.currentTimeMillis()
-        val items = games.sortedBy { it.kickoffTime }.map { game ->
+        val items = week.games.sortedBy { it.kickoffTime }.map { game ->
             GamePickItem(
                 game       = game,
                 pickedTeam = picks[game.id]?.pickedTeam,
                 isCorrect  = picks[game.id]?.isCorrect,
-                isLocked   = now >= game.kickoffTime || game.status != GameStatus.SCHEDULED
+                isLocked   = isLocked(game, now)
             )
         }
-        return PickUiState.Success(items, weekId, isPreseason)
+        return PickUiState.Success(items, week.weekId, week.seasonType == SeasonType.PRESEASON)
     }
 
-    // Escribe en la cache y, si [index] sigue siendo el tab seleccionado,
-    // también actualiza lo que se ve — evita que una respuesta tardía de un
-    // tab que el usuario ya abandonó pise la vista actual.
-    private fun publish(index: Int, state: PickUiState.Success) {
-        weekCache[index] = state
-        if (_selectedWeekIndex.value == index) _uiState.value = state
-    }
+    private fun isLocked(game: Game, now: Long): Boolean =
+        now >= game.kickoffTime || game.status != GameStatus.SCHEDULED
 
-    private fun markRefreshing(index: Int, refreshing: Boolean) {
-        val base = weekCache[index]
-            ?: (_uiState.value as? PickUiState.Success)?.takeIf { _selectedWeekIndex.value == index }
-            ?: return
-        publish(index, base.copy(isRefreshing = refreshing))
+    // El kickoff bloquea el partido aunque Firestore no haya cambiado.
+    internal fun updateLocks(now: Long = System.currentTimeMillis()) {
+        _uiState.update { state ->
+            if (state !is PickUiState.Success) state
+            else state.copy(items = state.items.map { it.copy(isLocked = isLocked(it.game, now)) })
+        }
     }
 
     // Dispatchers.Default a propósito, no el Main.immediate por defecto de
@@ -212,11 +227,11 @@ class PickViewModel @Inject constructor(
     // un TestDispatcher compartido, y un while(true)+delay ahí nunca deja
     // vacía la cola del scheduler de prueba (runTest se queda esperando para
     // siempre). En Default corre con tiempo real, fuera del scheduler virtual.
-    private fun startAutoRefresh() {
+    private fun startLockTicker() {
         viewModelScope.launch(Dispatchers.Default) {
             while (true) {
-                delay(AUTO_REFRESH_INTERVAL_MS)
-                refresh(manual = false)
+                delay(LOCK_TICK_MS)
+                updateLocks()
             }
         }
     }
@@ -259,9 +274,8 @@ class PickViewModel @Inject constructor(
                 _uiState.value = PickUiState.Success(items, weekId)
             }
             .catch { e ->
-                _uiState.value = PickUiState.Error(
-                    e.message ?: "Error al cargar partidos de prueba"
-                )
+                Timber.w(e, "Error al cargar partidos de prueba")
+                showLoadError()
             }
             .launchIn(viewModelScope)
     }
@@ -271,7 +285,7 @@ class PickViewModel @Inject constructor(
     /**
      * Envía el pick para [gameId] con [teamAbbr].
      * - Ruta mock: escribe en MockSessionRepository (flow reactivo actualiza la UI).
-     * - Ruta real: update optimista + escritura Firestore con revert en caso de error.
+     * - Ruta real: escritura en Firestore; el listener de picks actualiza la UI.
      */
     fun submitPick(gameId: String, teamAbbr: String, kickoffTime: Long, status: GameStatus) {
         val userId = userRepository.getCurrentUser()?.uid ?: return
@@ -284,24 +298,10 @@ class PickViewModel @Inject constructor(
             return
         }
 
-        // Se fija el tab objetivo al momento del tap: si el usuario cambia de
-        // semana antes de que la escritura termine (o falle), el update
-        // optimista y su revert deben seguir aplicando a la semana donde se
-        // hizo el pick, no a la que esté seleccionada en ese momento.
-        val targetIndex = _selectedWeekIndex.value
-        val week = NflSeasonCalendar.WEEKS[targetIndex]
-        val currentState = _uiState.value as? PickUiState.Success ?: return
-        val previousItems = currentState.items
-        val weekId = currentState.weekId
-
-        publish(
-            targetIndex,
-            currentState.copy(
-                items = currentState.items.map { item ->
-                    if (item.game.id == gameId) item.copy(pickedTeam = teamAbbr) else item
-                }
-            )
-        )
+        // Sin actualización optimista: el listener de Firestore emite la escritura
+        // local de inmediato y la revierte si el servidor la rechaza.
+        val week = NflSeasonCalendar.WEEKS[_selectedWeekIndex.value]
+        val weekId = (_uiState.value as? PickUiState.Success)?.weekId ?: return
 
         viewModelScope.launch {
             try {
@@ -324,9 +324,6 @@ class PickViewModel @Inject constructor(
                     weekNumber = week.weekNumber
                 ))
             } catch (e: Exception) {
-                weekCache[targetIndex]?.let { cached ->
-                    publish(targetIndex, cached.copy(items = previousItems))
-                }
                 _errorMessage.value = e.message ?: "No se pudo guardar tu pick"
             }
         }
@@ -342,7 +339,6 @@ class PickViewModel @Inject constructor(
             try {
                 val count = scoreWeekPicksUseCase(groupId)
                 logger.logEvent(AppEvent.ScoringCompleted(groupId, count, source = "pick_manual_sync"))
-                loadWeek(_selectedWeekIndex.value, showLoading = _uiState.value !is PickUiState.Success)
             } catch (e: Exception) {
                 _errorMessage.value = e.message ?: "Error al sincronizar"
             }

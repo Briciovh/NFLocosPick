@@ -15,7 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
  *
  * Note: [android.content.Context]/[android.app.Activity] appear here solely because
  * CredentialManager and PhoneAuthProvider require an Activity context at the call site.
- * No Firebase or Retrofit type crosses this boundary.
+ * No Firebase type crosses this boundary.
  */
 interface UserRepository {
     /** Reactive Firebase Auth session state — reflects sign-in/out from ANY source,

@@ -116,6 +116,7 @@
 
     <!-- Picks -->
     <string name="picks_no_games">No games this week.</string>
+    <string name="picks_load_error">We couldn\'t load the games. Check your connection and try again.</string>
     <string name="picks_retry">Retry</string>
     <string name="picks_team_away">AWAY</string>
     <string name="picks_team_home">HOME</string>

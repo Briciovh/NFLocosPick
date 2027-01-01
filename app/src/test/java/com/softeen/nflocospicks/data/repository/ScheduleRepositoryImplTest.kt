@@ -1,243 +1,122 @@
 package com.softeen.nflocospicks.data.repository
 
-import com.google.android.gms.tasks.Tasks
 import com.google.common.truth.Truth.assertThat
-import com.google.firebase.firestore.CollectionReference
-import com.google.firebase.firestore.DocumentReference
-import com.google.firebase.firestore.FirebaseFirestore
-import com.softeen.nflocospicks.BuildConfig
-import com.softeen.nflocospicks.data.remote.espn.EspnApiService
-import com.softeen.nflocospicks.data.remote.espn.EspnCalendarEntry
-import com.softeen.nflocospicks.data.remote.espn.EspnCalendarGroup
-import com.softeen.nflocospicks.data.remote.espn.EspnCompetition
-import com.softeen.nflocospicks.data.remote.espn.EspnCompetitor
-import com.softeen.nflocospicks.data.remote.espn.EspnEvent
-import com.softeen.nflocospicks.data.remote.espn.EspnLeague
-import com.softeen.nflocospicks.data.remote.espn.EspnScoreboardResponse
-import com.softeen.nflocospicks.data.remote.espn.EspnSeason
-import com.softeen.nflocospicks.data.remote.espn.EspnStatus
-import com.softeen.nflocospicks.data.remote.espn.EspnStatusType
-import com.softeen.nflocospicks.data.remote.espn.EspnTeam
-import com.softeen.nflocospicks.data.remote.espn.EspnWeek
+import com.softeen.nflocospicks.data.remote.firebase.FirebaseScheduleDataSource
+import com.softeen.nflocospicks.data.remote.firebase.ScheduleMeta
+import com.softeen.nflocospicks.data.remote.firebase.Snapshot
+import com.softeen.nflocospicks.domain.model.Game
 import com.softeen.nflocospicks.domain.model.GameStatus
+import com.softeen.nflocospicks.domain.model.ScheduleWeek
 import com.softeen.nflocospicks.domain.model.SeasonType
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.TimeZone
-import io.mockk.coEvery
-import io.mockk.coVerify
+import com.softeen.nflocospicks.domain.repository.ScheduleUnavailableException
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
-import kotlinx.coroutines.runBlocking
-import org.junit.Assume.assumeTrue
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Test
-import java.time.Instant
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class ScheduleRepositoryImplTest {
 
-    private val api = mockk<EspnApiService>()
-    private val firestore = mockk<FirebaseFirestore>()
-    private val repo = ScheduleRepositoryImpl(api, firestore)
+    private val dataSource = mockk<FirebaseScheduleDataSource>(relaxed = true)
+    private val repo = ScheduleRepositoryImpl(dataSource)
 
-    private companion object {
-        const val ONE_DAY_MS = 24 * 60 * 60 * 1000L
-        const val EVENT_DATE = "2025-09-07T17:00Z"
-        // Exact instant EVENT_DATE resolves to — assertions use this, never `now`.
-        val EVENT_KICKOFF_MS = Instant.parse("2025-09-07T17:00:00Z").toEpochMilli()
-        const val EXPECTED_WEEK_ID = "2025-week-01" // season.type=2, week.number=1, year from kickoff
-    }
+    private val current = "2026-regular-17"
 
-    private fun event(id: String, completed: Boolean, statusName: String): EspnEvent = EspnEvent(
-        id = id,
-        date = EVENT_DATE,
-        season = EspnSeason(type = 2),
-        week = EspnWeek(number = 1),
-        competitions = listOf(
-            EspnCompetition(
-                competitors = listOf(
-                    EspnCompetitor(
-                        homeAway = "home", score = null,
-                        team = EspnTeam(displayName = "Home $id", abbreviation = "H$id")
-                    ),
-                    EspnCompetitor(
-                        homeAway = "away", score = null,
-                        team = EspnTeam(displayName = "Away $id", abbreviation = "A$id")
-                    )
-                ),
-                status = EspnStatus(type = EspnStatusType(name = statusName, completed = completed))
-            )
-        )
+    // FINAL: el desplazamiento de debug no lo toca, así se pueden comparar exactos.
+    private fun game(id: String, status: GameStatus = GameStatus.FINAL, kickoff: Long = 0L) = Game(
+        id = id, weekId = "2027-week-17", homeTeam = "H", awayTeam = "A", homeTeamAbbr = "H",
+        awayTeamAbbr = "A", kickoffTime = kickoff, homeScore = null, awayScore = null, status = status
     )
 
-    /** Stubs `groups/g1/weeks/{EXPECTED_WEEK_ID}` and returns the leaf doc ref. */
-    private fun stubFirestoreChain(): DocumentReference {
-        val groupsCol = mockk<CollectionReference>()
-        val groupDoc = mockk<DocumentReference>()
-        val weeksCol = mockk<CollectionReference>()
-        val weekDoc = mockk<DocumentReference>()
-        every { firestore.collection("groups") } returns groupsCol
-        every { groupsCol.document("g1") } returns groupDoc
-        every { groupDoc.collection("weeks") } returns weeksCol
-        every { weeksCol.document(EXPECTED_WEEK_ID) } returns weekDoc
-        every { weekDoc.set(any()) } returns Tasks.forResult<Void>(null)
-        return weekDoc
-    }
+    private fun week(number: Int = 17, vararg games: Game) =
+        ScheduleWeek("2027-week-$number", SeasonType.REGULAR, number, games.toList())
 
-    private val testIsoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm'Z'", Locale.US).apply {
-        timeZone = TimeZone.getTimeZone("UTC")
-    }
-
-    private fun calendarResponse(
-        seasonType: String = "2",
-        week: String = "1",
-        nowMillis: Long = System.currentTimeMillis()
-    ): EspnScoreboardResponse = EspnScoreboardResponse(
-        events = emptyList(),
-        leagues = listOf(
-            EspnLeague(
-                calendar = listOf(
-                    EspnCalendarGroup(
-                        value = seasonType,
-                        entries = listOf(
-                            EspnCalendarEntry(
-                                value = week,
-                                startDate = testIsoFormat.format(Date(nowMillis - ONE_DAY_MS)),
-                                endDate = testIsoFormat.format(Date(nowMillis + ONE_DAY_MS))
-                            )
-                        )
-                    )
-                )
-            )
-        )
-    )
-
-    @Test
-    fun `getCurrentWeekGames applies the debug kickoff offset only to SCHEDULED games`() = runBlocking {
-        // withDebugKickoffOffset is gated on BuildConfig.DEBUG. This project only
-        // has a debug unit-test variant, so DEBUG is true here; guard it anyway so
-        // the test is skipped (not failed) if a release unit-test variant is ever added.
-        assumeTrue(BuildConfig.DEBUG)
-        stubFirestoreChain()
-        coEvery { api.getScoreboard(any()) } returns calendarResponse()
-        coEvery { api.getScoreboardForWeek(any(), any()) } returns EspnScoreboardResponse(
-            events = listOf(
-                event("1", completed = false, statusName = "STATUS_SCHEDULED"),
-                event("2", completed = true, statusName = "STATUS_FINAL")
-            )
-        )
-
-        val now = System.currentTimeMillis()
-        val games = repo.getCurrentWeekGames("g1")
-
-        val scheduled = games.first { it.status == GameStatus.SCHEDULED }
-        val finalGame = games.first { it.status == GameStatus.FINAL }
-
-        // SCHEDULED game was pushed ~24h into the future (relative to test start).
-        assertThat(scheduled.kickoffTime).isGreaterThan(now + ONE_DAY_MS - 60_000L)
-        assertThat(scheduled.kickoffTime).isLessThan(System.currentTimeMillis() + ONE_DAY_MS + 60_000L)
-        // FINAL game keeps its real kickoff — offset NOT applied.
-        assertThat(finalGame.kickoffTime).isEqualTo(EVENT_KICKOFF_MS)
+    private fun meta(weekDocId: String? = current) {
+        every { dataSource.observeMeta() } returns flowOf(Snapshot(ScheduleMeta(2026, weekDocId), false))
     }
 
     @Test
-    fun `getCurrentWeekGames caches the games under groups weeks weekId`() = runBlocking {
-        val weekDoc = stubFirestoreChain()
-        coEvery { api.getScoreboard(any()) } returns calendarResponse()
-        coEvery { api.getScoreboardForWeek(any(), any()) } returns EspnScoreboardResponse(
-            events = listOf(event("1", completed = false, statusName = "STATUS_SCHEDULED"))
-        )
+    fun `current week comes from meta and its summary is cached for the group`() = runTest {
+        meta()
+        val stored = week(17, game("1"))
+        every { dataSource.observeWeek(current) } returns flowOf(Snapshot(stored, false))
 
-        repo.getCurrentWeekGames("g1")
+        assertThat(repo.observeCurrentWeek("g1").first()).isEqualTo(stored)
 
-        verify { firestore.collection("groups") }
-        verify {
-            weekDoc.set(match { payload ->
-                payload is Map<*, *> && payload.containsKey("games")
-            })
-        }
+        verify(exactly = 1) { dataSource.cacheGames("g1", "2027-week-17", stored.games) }
     }
 
     @Test
-    fun `getCurrentWeekGames still returns games when the Firestore write Task fails`() = runBlocking {
-        // Realistic failure: collection().document()... resolves, but the set() Task
-        // fails and .await() throws inside cacheGamesToFirestore's try/catch.
-        val groupsCol = mockk<CollectionReference>()
-        val groupDoc = mockk<DocumentReference>()
-        val weeksCol = mockk<CollectionReference>()
-        val weekDoc = mockk<DocumentReference>()
-        every { firestore.collection("groups") } returns groupsCol
-        every { groupsCol.document("g1") } returns groupDoc
-        every { groupDoc.collection("weeks") } returns weeksCol
-        every { weeksCol.document(EXPECTED_WEEK_ID) } returns weekDoc
-        every { weekDoc.set(any()) } returns Tasks.forException(RuntimeException("write denied"))
+    fun `summary is not written from cache data and not rewritten for score changes`() = runTest {
+        meta()
+        val first = week(17, game("1"))
+        val scored = week(17, game("1").copy(homeScore = 7))
+        every { dataSource.observeWeek(current) } returns
+            flowOf(Snapshot(first, true), Snapshot(first, false), Snapshot(scored, false))
 
-        coEvery { api.getScoreboard(any()) } returns calendarResponse()
-        coEvery { api.getScoreboardForWeek(any(), any()) } returns EspnScoreboardResponse(
-            events = listOf(event("1", completed = false, statusName = "STATUS_SCHEDULED"))
-        )
+        repo.observeCurrentWeek("g1").toList()
 
-        val games = repo.getCurrentWeekGames("g1")
-
-        assertThat(games).hasSize(1)
+        verify(exactly = 1) { dataSource.cacheGames(any(), any(), any()) }
     }
 
     @Test
-    fun `getCurrentWeekGames does not touch Firestore and does not fetch games when calendar does not resolve a week`() = runBlocking {
-        coEvery { api.getScoreboard(any()) } returns EspnScoreboardResponse(events = emptyList(), leagues = null)
+    fun `without a current week picks the next one with games and writes nothing`() = runTest {
+        meta(weekDocId = null)
+        val past = week(16, game("1", kickoff = 0L))
+        val next = week(18, game("2", kickoff = Long.MAX_VALUE))
+        every { dataSource.observeSeason(2026) } returns flowOf(Snapshot(listOf(next, past), false))
 
-        val games = repo.getCurrentWeekGames("g1")
+        assertThat(repo.observeCurrentWeek("g1").first()).isEqualTo(next)
 
-        assertThat(games).isEmpty()
-        coVerify(exactly = 0) { api.getScoreboardForWeek(any(), any()) }
-        verify(exactly = 0) { firestore.collection(any()) }
+        verify(exactly = 0) { dataSource.cacheGames(any(), any(), any()) }
     }
 
     @Test
-    fun `getCurrentWeekGames does not touch Firestore when resolved week has no games`() = runBlocking {
-        coEvery { api.getScoreboard(any()) } returns calendarResponse()
-        coEvery { api.getScoreboardForWeek(any(), any()) } returns EspnScoreboardResponse(events = emptyList())
+    fun `a browsed week that does not exist is empty and reads the meta season`() = runTest {
+        meta()
+        every { dataSource.observeWeek("2026-postseason-02") } returns flowOf(Snapshot(null, false))
 
-        val games = repo.getCurrentWeekGames("g1")
+        val result = repo.observeWeek(SeasonType.POSTSEASON, 2).first()
 
-        assertThat(games).isEmpty()
-        verify(exactly = 0) { firestore.collection(any()) }
+        assertThat(result.games).isEmpty()
+        assertThat(result.weekId).isEmpty()
+        verify(exactly = 0) { dataSource.cacheGames(any(), any(), any()) }
     }
 
     @Test
-    fun `getCurrentWeekGames delegates to getScoreboardForWeek with the seasonType and week resolved from the calendar`() = runBlocking {
-        coEvery { api.getScoreboard(any()) } returns calendarResponse(seasonType = "2", week = "3")
-        coEvery { api.getScoreboardForWeek(any(), any()) } returns EspnScoreboardResponse(events = emptyList())
+    fun `missing meta fails instead of guessing a week`() = runTest {
+        every { dataSource.observeMeta() } returns flowOf(Snapshot<ScheduleMeta?>(null, false))
 
-        repo.getCurrentWeekGames("g1")
+        val error = runCatching { repo.observeCurrentWeek("g1").first() }.exceptionOrNull()
 
-        coVerify { api.getScoreboardForWeek(2, 3) }
+        assertThat(error).isInstanceOf(ScheduleUnavailableException::class.java)
     }
 
     @Test
-    fun `getGamesForWeek does not apply the debug offset and never caches`() = runBlocking {
-        coEvery { api.getScoreboardForWeek(any(), any()) } returns EspnScoreboardResponse(
-            events = listOf(event("1", completed = false, statusName = "STATUS_SCHEDULED"))
-        )
+    fun `fails after 15 s without a first response but stays open after it`() = runTest {
+        val metaFlow = MutableSharedFlow<Snapshot<ScheduleMeta?>>()
+        every { dataSource.observeMeta() } returns metaFlow
 
-        val games = repo.getGamesForWeek(SeasonType.REGULAR, 5)
+        val silent = runCatching { repo.observeWeek(SeasonType.REGULAR, 17).first() }
+        assertThat(silent.exceptionOrNull()).isInstanceOf(ScheduleUnavailableException::class.java)
 
-        // Kickoff is the exact mocked instant, NOT now + 24h — no offset here.
-        assertThat(games.single().kickoffTime).isEqualTo(EVENT_KICKOFF_MS)
-        verify(exactly = 0) { firestore.collection(any()) }
-    }
+        every { dataSource.observeMeta() } returns MutableStateFlow(Snapshot(ScheduleMeta(2026, null), false))
+        every { dataSource.observeWeek(current) } returns MutableStateFlow(Snapshot(week(17, game("1")), false))
+        val job = launch { repo.observeWeek(SeasonType.REGULAR, 17).toList() }
+        runCurrent()
+        advanceTimeBy(FIRST_RESPONSE_TIMEOUT_MS * 10)
 
-    @Test
-    fun `getGamesForWeek maps the SeasonType to the ESPN seasontype param`() = runBlocking {
-        coEvery { api.getScoreboardForWeek(any(), any()) } returns EspnScoreboardResponse(events = emptyList())
-
-        repo.getGamesForWeek(SeasonType.PRESEASON, 3)
-        repo.getGamesForWeek(SeasonType.REGULAR, 10)
-        repo.getGamesForWeek(SeasonType.POSTSEASON, 2)
-
-        coVerify(exactly = 1) { api.getScoreboardForWeek(1, 3) }
-        coVerify(exactly = 1) { api.getScoreboardForWeek(2, 10) }
-        coVerify(exactly = 1) { api.getScoreboardForWeek(3, 2) }
+        assertThat(job.isActive).isTrue()
+        job.cancel()
     }
 }

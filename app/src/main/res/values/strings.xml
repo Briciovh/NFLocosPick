@@ -119,6 +119,7 @@
 
     <!-- Picks -->
     <string name="picks_no_games">No hay partidos esta semana.</string>
+    <string name="picks_load_error">No pudimos cargar los partidos. Revisa tu conexión e intenta de nuevo.</string>
     <string name="picks_retry">Reintentar</string>
     <string name="picks_team_away">VISITANTE</string>
     <string name="picks_team_home">LOCAL</string>

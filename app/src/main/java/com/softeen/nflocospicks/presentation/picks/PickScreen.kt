@@ -226,7 +226,7 @@ internal fun PickScreenContent(
                     verticalArrangement = Arrangement.Center
                 ) {
                     Text(
-                        text      = uiState.message,
+                        text      = uiState.messageRes?.let { stringResource(it) } ?: uiState.message.orEmpty(),
                         color     = MaterialTheme.colorScheme.error,
                         style     = MaterialTheme.typography.bodyMedium,
                         textAlign = TextAlign.Center,

@@ -134,10 +134,6 @@ dependencies {
     implementation(libs.androidx.hilt.work)
     ksp(libs.androidx.hilt.compiler)         // androidx.hilt compiler — separate from Dagger's
 
-    // Network
-    implementation(libs.retrofit)
-    implementation(libs.retrofit.gson)
-    implementation(libs.okhttp.logging)
     // Image loading
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
@@ -157,7 +153,6 @@ dependencies {
     testImplementation(libs.mockk)
     testImplementation(libs.turbine)
     testImplementation(libs.kotlinx.coroutines.test)
-    testImplementation(libs.mockwebserver)
     testImplementation(libs.truth)
     testImplementation(libs.robolectric)
 

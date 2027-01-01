@@ -9,9 +9,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 **Stack:**
 - **Android** (Kotlin, Jetpack Compose, Material 3)
 - **Firebase** — Auth (Google Sign-In), Firestore (data), Cloud Functions (auto-scoring)
-- **ESPN unofficial API** — free, no key required, provides weekly schedule + live scores
+- **ESPN unofficial API** — free, no key required; only Cloud Functions call it (`syncScoreboard`), the app reads Firestore
 - **Hilt** — dependency injection
-- **Retrofit** — HTTP client for ESPN API
 - **Navigation Compose** — screen routing
 
 ---
@@ -55,23 +54,22 @@ The app follows **Clean Architecture** with three explicit layers, and **MVVM** 
 |---|---|---|
 | **Presentation** | `presentation/` | Composables, ViewModels, UI state classes. No direct data-source access. |
 | **Domain** | `domain/` | Pure Kotlin. No Android framework imports. Use cases own all business logic. Defines repository interfaces. |
-| **Data** | `data/` | Implements domain interfaces. Owns all I/O: Firestore, ESPN API, WorkManager scheduling. |
+| **Data** | `data/` | Implements domain interfaces. Owns all I/O: Firestore, WorkManager scheduling. |
 
-Dependencies flow **inward only**: `presentation → domain ← data`. The domain layer knows nothing about Firebase or Retrofit.
+Dependencies flow **inward only**: `presentation → domain ← data`. The domain layer knows nothing about Firebase.
 
 ### Package structure
 
 ```
 app/src/main/java/com/softeen/nflocospicks/
 │
-├── domain/                         # Pure Kotlin — no Android/Firebase/Retrofit imports
+├── domain/                         # Pure Kotlin — no Android/Firebase imports
 │   ├── model/                      # Entity classes (User, Group, Game, Pick, Standing, UserPreferences…)
 │   ├── repository/                 # Repository interfaces (GroupRepository, PickRepository…)
 │   └── usecase/                    # One class per use case (ScoreWeekPicksUseCase, SubmitPickUseCase…)
 │
 ├── data/                           # Implements domain interfaces
 │   ├── remote/
-│   │   ├── espn/                   # Retrofit service + ESPN DTOs + mappers → domain models
 │   │   └── firebase/               # Firestore data sources + mappers → domain models
 │   ├── repository/                 # Concrete repository implementations (injected via Hilt)
 │   │   └── UserPreferencesRepositoryImpl  # DataStore-backed; NOT Firestore
@@ -92,7 +90,7 @@ app/src/main/java/com/softeen/nflocospicks/
 │   ├── welcome/                    # WelcomeScreen (onboarding stub)
 │   └── proposals/                  # UI design proposals — keep until PR-10 lands
 │
-├── di/                             # Hilt modules (NetworkModule, FirebaseModule, RepositoryModule,
+├── di/                             # Hilt modules (FirebaseModule, RepositoryModule,
 │                                   #   DataStoreModule, WorkerModule)
 ├── NFLocosPickApp.kt               # @HiltAndroidApp
 └── MainActivity.kt                 # Single Activity; hosts NavHost
@@ -123,17 +121,20 @@ groups/{groupId}
   ├── name, inviteCode, createdBy, memberIds[]
   └── weeks/{weekId}           # e.g. "2025-week-01"
         ├── games[]            # ESPN game IDs + teams for this week
-        └── picks/{userId}
-              ├── gameId, pickedTeam, isCorrect, scoredAt
+        ├── picks/{userId}     # { gameId: { pickedTeam } }, written by the user
+        └── results/{userId}   # { gameId: { isCorrect, scoredAt, winnerTeamAbbr } }, Cloud Functions only
 
 users/{userId}
   ├── displayName, email, photoUrl
+
+nflMeta/current                # season, seasonType, weekNumber, weekDocId (written by syncScoreboard)
+nflWeeks/{season}-{type}-{NN}  # weekId, season, seasonType, weekNumber, games[] with scores/status
 
 standings/{groupId}/members/{userId}
   ├── totalPoints, weeklyBreakdown{}
 ```
 
-### ESPN API Base URLs
+### ESPN API Base URLs (server side only: `functions/src/nflSync.ts`)
 
 - Schedule/scores: `https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard`
 - Specific week: append `?dates=YYYYMMDD` or `?seasontype=2&week=N`

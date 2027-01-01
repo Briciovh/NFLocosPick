@@ -6,6 +6,7 @@ import com.softeen.nflocospicks.domain.model.Game
 import com.softeen.nflocospicks.domain.model.GameStatus
 import com.softeen.nflocospicks.domain.model.MockSessionState
 import com.softeen.nflocospicks.domain.model.Pick
+import com.softeen.nflocospicks.domain.model.ScheduleWeek
 import com.softeen.nflocospicks.domain.model.User
 import com.softeen.nflocospicks.domain.model.UserPreferences
 import com.softeen.nflocospicks.domain.repository.MockSessionRepository
@@ -14,9 +15,9 @@ import com.softeen.nflocospicks.domain.repository.UserPreferencesRepository
 import com.softeen.nflocospicks.domain.repository.UserRepository
 import com.softeen.nflocospicks.domain.model.NflSeasonCalendar
 import com.softeen.nflocospicks.domain.model.SeasonType
-import com.softeen.nflocospicks.domain.usecase.GetCurrentWeekGamesUseCase
-import com.softeen.nflocospicks.domain.usecase.GetGamesForWeekUseCase
-import com.softeen.nflocospicks.domain.usecase.GetWeekPicksUseCase
+import com.softeen.nflocospicks.domain.usecase.ObserveCurrentWeekUseCase
+import com.softeen.nflocospicks.domain.usecase.ObserveWeekUseCase
+import com.softeen.nflocospicks.domain.usecase.ObserveWeekPicksUseCase
 import com.softeen.nflocospicks.domain.usecase.ScoreWeekPicksUseCase
 import com.softeen.nflocospicks.domain.usecase.SubmitPickUseCase
 import com.softeen.nflocospicks.presentation.picks.PickUiState
@@ -26,6 +27,8 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -41,7 +44,7 @@ import org.junit.Test
  *
  * Unit tests (Step 4) verified the ViewModel's state machine using mocked use cases.
  * These tests verify that the real use case's business rule (kickoff lock) flows
- * correctly through the ViewModel's optimistic-update and error-revert logic.
+ * correctly through the ViewModel's pick-write and error handling.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PickViewModelIntegrationTest {
@@ -63,18 +66,20 @@ class PickViewModelIntegrationTest {
             submitCalled = true
             lastTeamAbbr = teamAbbr
             lastWeekId = weekId
+            picks.value = mapOf(gameId to Pick(gameId, teamAbbr, null, null))
         }
 
-        override suspend fun getPicksForWeek(
+        override fun observeWeekPicks(
             groupId: String, weekId: String, userId: String
-        ): Map<String, Pick> = emptyMap()
+        ): Flow<Map<String, Pick>> = picks
+
+        private val picks = MutableStateFlow<Map<String, Pick>>(emptyMap())
     }
 
     // ── Shared mocks (not the subject under test) ─────────────────────────────
 
-    private val getGamesUseCase        = mockk<GetCurrentWeekGamesUseCase>()
-    private val getGamesForWeekUseCase = mockk<GetGamesForWeekUseCase>()
-    private val getPicksUseCase        = mockk<GetWeekPicksUseCase>()
+    private val currentWeekUseCase        = mockk<ObserveCurrentWeekUseCase>()
+    private val observeWeekUseCase = mockk<ObserveWeekUseCase>()
     private val scoreUseCase           = mockk<ScoreWeekPicksUseCase>()
     private val userRepo               = mockk<UserRepository>()
     private val prefsRepo              = mockk<UserPreferencesRepository>()
@@ -93,23 +98,26 @@ class PickViewModelIntegrationTest {
         weekNumber = 12
     )
 
+    private fun week(vararg games: Game) = games.first().let {
+        ScheduleWeek(it.weekId, it.seasonType, it.weekNumber, games.toList())
+    }
+
     @Before
     fun setUp() {
         every { userRepo.getCurrentUser() }              returns testUser
         every { prefsRepo.preferencesFlow }              returns flowOf(UserPreferences())
         every { mockSessionRepo.sessionFlow }            returns flowOf(MockSessionState())
-        coEvery { getGamesUseCase(any()) }               returns listOf(testGame)
-        coEvery { getGamesForWeekUseCase(any(), any()) } returns listOf(testGame)
-        coEvery { getPicksUseCase(any(), any(), any()) } returns emptyMap()
+        every { currentWeekUseCase(any()) }               returns flowOf(week(testGame))
+        every { observeWeekUseCase(any(), any()) } returns flowOf(week(testGame))
         coEvery { scoreUseCase(any()) }                  returns 0
     }
 
     // ── Factory: real SubmitPickUseCase wired to the provided fake repo ────────
 
     private fun viewModel(fakePickRepo: FakePickRepository) = PickViewModel(
-        getCurrentWeekGamesUseCase = getGamesUseCase,
-        getGamesForWeekUseCase     = getGamesForWeekUseCase,
-        getWeekPicksUseCase        = getPicksUseCase,
+        observeCurrentWeekUseCase = currentWeekUseCase,
+        observeWeekUseCase     = observeWeekUseCase,
+        observeWeekPicksUseCase    = ObserveWeekPicksUseCase(fakePickRepo),
         submitPickUseCase          = SubmitPickUseCase(fakePickRepo),   // ← REAL
         scoreWeekPicksUseCase      = scoreUseCase,
         userRepository             = userRepo,
@@ -128,7 +136,7 @@ class PickViewModelIntegrationTest {
 
         vm.submitPick(gameId = "game1", teamAbbr = "KC", kickoffTime = Long.MAX_VALUE, status = GameStatus.SCHEDULED)
 
-        // Real use case did not throw → optimistic update stays
+        // Real use case did not throw → el pick llega por el listener
         val state = vm.uiState.value as PickUiState.Success
         assertEquals("KC", state.items.single().pickedTeam)
         // Real use case reached the real repository
@@ -143,9 +151,9 @@ class PickViewModelIntegrationTest {
 
         vm.submitPick(gameId = "game1", teamAbbr = "KC", kickoffTime = 0L, status = GameStatus.SCHEDULED) // epoch = pasado
 
-        // Real use case threw → ViewModel revirtió el estado
+        // Real use case threw → el pick no cambió
         val state = vm.uiState.value as PickUiState.Success
-        assertNull("El pick debe haberse revertido a null", state.items.single().pickedTeam)
+        assertNull("El pick debe seguir en null", state.items.single().pickedTeam)
         // Error message fue propagado desde la excepción del use case
         assertNotNull("errorMessage debe tener el mensaje del use case", vm.errorMessage.value)
         // El repositorio nunca fue alcanzado
@@ -161,7 +169,7 @@ class PickViewModelIntegrationTest {
         vm.submitPick(gameId = "game1", teamAbbr = "KC", kickoffTime = Long.MAX_VALUE, status = GameStatus.FINAL)
 
         val state = vm.uiState.value as PickUiState.Success
-        assertNull("El pick debe haberse revertido a null", state.items.single().pickedTeam)
+        assertNull("El pick debe seguir en null", state.items.single().pickedTeam)
         assertNotNull("errorMessage debe tener el mensaje del use case", vm.errorMessage.value)
         assertFalse("submitPick en el repo no debe haberse llamado", fakeRepo.submitCalled)
     }
@@ -170,7 +178,7 @@ class PickViewModelIntegrationTest {
     fun `submitPick on a non-current week persists with that week's weekId through the real use case`() =
         runTest(coroutineRule.dispatcher) {
             val otherWeekGame = testGame.copy(id = "game3", weekId = "2025-week-03", weekNumber = 3)
-            coEvery { getGamesForWeekUseCase(SeasonType.REGULAR, 3) } returns listOf(otherWeekGame)
+            every { observeWeekUseCase(SeasonType.REGULAR, 3) } returns flowOf(week(otherWeekGame))
 
             val fakeRepo = FakePickRepository()
             val vm = viewModel(fakeRepo)

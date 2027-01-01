@@ -129,4 +129,46 @@ describe("scoreGroupForWeek (Firestore emulator)", () => {
     expect((await standingRef("b").get()).data()!.totalPoints).toBe(0);
     expect((await standingRef("c").get()).data()!.totalPoints).toBe(1);
   });
+
+  it("scores postseason picks saved by older apps without the post- prefix", async () => {
+    const week = (id: string) => db.collection("groups").doc(GROUP).collection("weeks").doc(id);
+    await week("2027-week-01").collection("picks").doc("u1").set({ g1: { pickedTeam: "KC" } });
+    const winners = new Map<string, string | null>([["g1", "KC"]]);
+
+    expect(await scoreGroupForWeek(GROUP, "2027-post-week-01", ["u1"], winners)).toBe(1);
+
+    const results = (await week("2027-week-01").collection("results").doc("u1").get()).data()!;
+    expect(results.g1.isCorrect).toBe(true);
+    expect((await standingRef("u1").get()).data()!.weeklyBreakdown).toEqual({ "2027-post-week-01": 1 });
+  });
+
+  it("keeps the full week total when two runs overlap", async () => {
+    await picksRef("u1").set({ g1: { pickedTeam: "KC" }, g2: { pickedTeam: "SF" } });
+
+    await Promise.all([
+      scoreGroupForWeek(GROUP, WEEK, ["u1"], new Map([["g1", "KC"], ["g2", "SF"]])),
+      scoreGroupForWeek(GROUP, WEEK, ["u1"], new Map([["g1", "KC"]])),
+    ]);
+
+    expect((await standingRef("u1").get()).data()!.weeklyBreakdown[WEEK]).toBe(2);
+  });
+
+  it("keeps hidden/hiddenAt on an archived standing", async () => {
+    await standingRef("u1").set({ totalPoints: 0, weeklyBreakdown: {}, hidden: true, hiddenAt: 5 });
+    await picksRef("u1").set({ g1: { pickedTeam: "KC" } });
+
+    await scoreGroupForWeek(GROUP, WEEK, ["u1"], new Map([["g1", "KC"]]));
+
+    expect((await standingRef("u1").get()).data()).toMatchObject({ totalPoints: 1, hidden: true, hiddenAt: 5 });
+  });
+
+  it("ignores a malformed pick without failing the rest of the group", async () => {
+    await picksRef("bad").set({ g1: null });
+    await picksRef("u1").set({ g1: { pickedTeam: "KC" } });
+
+    await scoreGroupForWeek(GROUP, WEEK, ["bad", "u1"], new Map([["g1", "KC"]]));
+
+    expect((await standingRef("u1").get()).data()!.totalPoints).toBe(1);
+    expect((await standingRef("bad").get()).data()!.totalPoints).toBe(0);
+  });
 });

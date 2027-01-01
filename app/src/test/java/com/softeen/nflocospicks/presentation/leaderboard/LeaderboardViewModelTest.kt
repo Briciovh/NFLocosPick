@@ -7,6 +7,7 @@ import com.softeen.nflocospicks.domain.model.GameStatus
 import com.softeen.nflocospicks.domain.model.LeaderboardEntry
 import com.softeen.nflocospicks.domain.model.MockSessionState
 import com.softeen.nflocospicks.domain.model.SeasonType
+import com.softeen.nflocospicks.domain.model.ScheduleWeek
 import com.softeen.nflocospicks.domain.model.User
 import com.softeen.nflocospicks.domain.model.UserPreferences
 import com.softeen.nflocospicks.domain.model.Group
@@ -14,12 +15,13 @@ import com.softeen.nflocospicks.domain.repository.GroupRepository
 import com.softeen.nflocospicks.domain.repository.MockSessionRepository
 import com.softeen.nflocospicks.domain.repository.UserPreferencesRepository
 import com.softeen.nflocospicks.domain.repository.UserRepository
-import com.softeen.nflocospicks.domain.usecase.GetCurrentWeekGamesUseCase
+import com.softeen.nflocospicks.domain.usecase.ObserveCurrentWeekUseCase
 import com.softeen.nflocospicks.domain.usecase.GetLeaderboardUseCase
 import com.softeen.nflocospicks.util.MainCoroutineRule
 import io.mockk.*
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -35,7 +37,7 @@ class LeaderboardViewModelTest {
     val coroutineRule = MainCoroutineRule()
 
     private val getLeaderboardUseCase = mockk<GetLeaderboardUseCase>()
-    private val getGamesUseCase       = mockk<GetCurrentWeekGamesUseCase>()
+    private val currentWeekUseCase       = mockk<ObserveCurrentWeekUseCase>()
     private val userRepo              = mockk<UserRepository>()
     private val groupRepo             = mockk<GroupRepository>()
     private val prefsRepo             = mockk<UserPreferencesRepository>()
@@ -68,6 +70,10 @@ class LeaderboardViewModelTest {
         rank            = 0
     )
 
+    private fun week(vararg games: Game) = games.first().let {
+        ScheduleWeek(it.weekId, it.seasonType, it.weekNumber, games.toList())
+    }
+
     @Before
     fun setUp() {
         every { userRepo.getCurrentUser() }   returns testUser
@@ -85,7 +91,7 @@ class LeaderboardViewModelTest {
     private fun viewModel(groupId: String = "real-group-1") = LeaderboardViewModel(
         savedStateHandle        = SavedStateHandle(mapOf("groupId" to groupId)),
         getLeaderboardUseCase   = getLeaderboardUseCase,
-        getCurrentWeekGamesUseCase = getGamesUseCase,
+        observeCurrentWeekUseCase = currentWeekUseCase,
         userRepository          = userRepo,
         groupRepository         = groupRepo,
         preferencesRepository   = prefsRepo,
@@ -95,7 +101,7 @@ class LeaderboardViewModelTest {
 
     @Test
     fun `auto-selects PRESEASON tab when current week games are preseason`() = runTest(coroutineRule.dispatcher) {
-        coEvery { getGamesUseCase(any()) } returns listOf(preseasonGame)
+        every { currentWeekUseCase(any()) } returns flowOf(week(preseasonGame))
         coEvery { getLeaderboardUseCase(any()) } returns flowOf(
             listOf(entry("user1", regular = 5, preseason = 9))
         )
@@ -115,7 +121,7 @@ class LeaderboardViewModelTest {
 
     @Test
     fun `stays Loading until standings have emitted, even after season is detected`() = runTest(coroutineRule.dispatcher) {
-        coEvery { getGamesUseCase(any()) } returns listOf(preseasonGame)
+        every { currentWeekUseCase(any()) } returns flowOf(week(preseasonGame))
         // Sin emisión todavía — el listener de standings aún no manda datos.
         val standingsFlow = MutableSharedFlow<List<LeaderboardEntry>>(replay = 0)
         coEvery { getLeaderboardUseCase(any()) } returns standingsFlow
@@ -127,7 +133,7 @@ class LeaderboardViewModelTest {
 
     @Test
     fun `onTabSelected re-ranks without calling getLeaderboardUseCase again`() = runTest(coroutineRule.dispatcher) {
-        coEvery { getGamesUseCase(any()) } returns emptyList() // sin juegos -> detecta REGULAR por default
+        every { currentWeekUseCase(any()) } returns emptyFlow() // sin calendario -> detecta REGULAR por default
         coEvery { getLeaderboardUseCase(any()) } returns flowOf(
             listOf(
                 entry("user1", regular = 5, preseason = 20),

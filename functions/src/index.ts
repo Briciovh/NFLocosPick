@@ -1,54 +1,39 @@
 import { initializeApp } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
 import { onSchedule } from "firebase-functions/v2/scheduler";
+import { onDocumentWritten } from "firebase-functions/v2/firestore";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { logger } from "firebase-functions";
-import { fetchCurrentWeekGames, computeWinners } from "./espn";
-import { scoreGroupForWeek } from "./scoring";
+import { hasNewFinals, scoreCurrentWeek, scoreWeekForAllGroups } from "./weekScoring";
 import { deleteUserAccount } from "./accountDeletion";
 import { deleteGroupCompletely } from "./groupDeletion";
 import { removeGroupMember as removeGroupMemberImpl, unblockGroupMember as unblockGroupMemberImpl } from "./groupMembers";
 import { seedGlobalStanding } from "./globalGroup";
 import { deactivateInactiveUsers, reactivateUser } from "./inactivity";
+import { fetchScoreboard, runSync, WeekDoc } from "./nflSync";
+import { firestoreSyncStore } from "./firestoreSyncStore";
 
 initializeApp();
 
+const SCORING_RETRY_WINDOW_MS = 6 * 60 * 60 * 1000;
+
 /**
- * Puntuación automática. Corre cada 30 min, solo domingo/lunes/jueves
- * (días de partido NFL), horario America/New_York.
- *
- * Trae el scoreboard de ESPN UNA sola vez (la semana actual es la misma
- * para todos los grupos) y aplica el scoring a cada grupo existente.
+ * Puntuación automática: cuando syncScoreboard marca un partido como FINAL.
+ * retry: si falla algún grupo, el evento se reintenta (el scoring es idempotente).
  */
-export const scheduledScoring = onSchedule(
-  {
-    schedule: "*/30 * * * 0,1,4",
-    timeZone: "America/New_York",
-  },
-  async () => {
-    const games = await fetchCurrentWeekGames();
-    const finalGames = games.filter((g) => g.status === "FINAL");
-    if (finalGames.length === 0) {
-      logger.info("scheduledScoring: no hay juegos FINAL todavía, nada que hacer");
+export const scoreFinishedGames = onDocumentWritten(
+  { document: "nflWeeks/{weekDocId}", retry: true, timeoutSeconds: 300 },
+  async (event) => {
+    const before = event.data?.before.data() as WeekDoc | undefined;
+    const after = event.data?.after.data() as WeekDoc | undefined;
+    if (!hasNewFinals(before, after)) return;
+    // Tope a los reintentos de un fallo permanente.
+    if (Date.now() - Date.parse(event.time) > SCORING_RETRY_WINDOW_MS) {
+      logger.error(`scoreFinishedGames: se abandona el reintento (${event.params.weekDocId})`);
       return;
     }
-    const weekId = games[0].weekId;
-    const winners = computeWinners(games);
-
-    const db = getFirestore();
-    const groupsSnap = await db.collection("groups").get();
-
-    let totalScored = 0;
-    for (const groupDoc of groupsSnap.docs) {
-      const memberIds: string[] = groupDoc.data().memberIds ?? [];
-      if (memberIds.length === 0) continue;
-      try {
-        totalScored += await scoreGroupForWeek(groupDoc.id, weekId, memberIds, winners);
-      } catch (err) {
-        logger.error(`scheduledScoring: fallo puntuando grupo ${groupDoc.id}`, err);
-      }
-    }
-    logger.info(`scheduledScoring: ${totalScored} picks puntuados en total (semana=${weekId})`);
+    const scored = await scoreWeekForAllGroups(event.params.weekDocId);
+    logger.info(`scoreFinishedGames: ${scored} picks puntuados (${event.params.weekDocId})`);
   }
 );
 
@@ -76,15 +61,7 @@ export const scoreGroupWeek = onCall<{ groupId?: string }>(async (request) => {
     throw new HttpsError("permission-denied", "No eres miembro de este grupo.");
   }
 
-  const games = await fetchCurrentWeekGames();
-  const finalGames = games.filter((g) => g.status === "FINAL");
-  if (finalGames.length === 0 || games.length === 0) {
-    return { scoredCount: 0 };
-  }
-  const weekId = games[0].weekId;
-  const winners = computeWinners(games);
-
-  const scoredCount = await scoreGroupForWeek(groupId, weekId, memberIds, winners);
+  const scoredCount = await scoreCurrentWeek(groupId, memberIds);
   return { scoredCount };
 });
 
@@ -179,9 +156,7 @@ export const ensureGlobalStanding = onCall(async (request) => {
 
 /**
  * Deshabilita cuentas inactivas por más de un año y oculta (no borra) sus
- * standings (PR-20). Corre una vez al día — a diferencia de scheduledScoring,
- * la inactividad no tiene "días de partido", así que no se restringe por día
- * de la semana.
+ * standings (PR-20). Corre una vez al día — no depende de los partidos.
  */
 export const scheduledInactivityCheck = onSchedule(
   { schedule: "0 6 * * *", timeZone: "America/New_York" },
@@ -210,3 +185,16 @@ export const reactivateAccount = onCall(async (request) => {
   await reactivateUser(uid);
   return { success: true };
 });
+
+/**
+ * Copia el calendario y los marcadores de ESPN a Firestore. Corre cada 2 minutos,
+ * pero solo consulta ESPN cuando hay algo pendiente, y con partidos en curso a lo
+ * más cada 10 minutos (ver nflSync.ts).
+ */
+export const syncScoreboard = onSchedule(
+  { schedule: "every 2 minutes", timeoutSeconds: 120, maxInstances: 1 },
+  async () => {
+    const result = await runSync(firestoreSyncStore(), fetchScoreboard, Date.now());
+    if (result !== "idle") logger.info(`syncScoreboard: ${result}`);
+  }
+);

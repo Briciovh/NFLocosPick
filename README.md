@@ -25,7 +25,7 @@ Esta app está construida con estándares modernos de desarrollo Android:
     *   **Cloud Functions:** Cálculo automático de puntajes.
 *   **Arquitectura Limpia (Clean Architecture):** Implementación sólida de capas (Data, Domain, Presentation) siguiendo el patrón **MVVM/MVI**.
 *   **Hilt:** Inyección de dependencias para máxima modularidad.
-*   **Retrofit:** Integración con la API de ESPN para resultados y calendarios.
+*   **Firestore:** calendario y marcadores en vivo, copiados de ESPN por Cloud Functions.
 
 ## 🛠️ Configuración para Desarrolladores
 

@@ -81,17 +81,6 @@ class EspnMapperTest {
     }
 
     @Test
-    fun `postseason weekId does not collide with regular season`() {
-        val response = EspnScoreboardResponse(
-            events = listOf(
-                singleEvent(id = "5", homeAbbr = "KC", awayAbbr = "LV", seasonType = 3, weekNumber = 1)
-            )
-        )
-
-        assertThat(response.toDomain().single().weekId).isEqualTo("2025-post-week-01")
-    }
-
-    @Test
     fun `toDomain handles malformed events gracefully`() {
         // Given
         val response = EspnScoreboardResponse(
@@ -127,7 +116,7 @@ class EspnMapperTest {
     }
 
     @Test
-    fun `toDomain maps postseason without weekId prefix`() {
+    fun `toDomain maps postseason weekId with post- segment`() {
         val response = EspnScoreboardResponse(
             events = listOf(singleEvent(id = "3", homeAbbr = "KC", awayAbbr = "LV", seasonType = 3))
         )
@@ -135,9 +124,8 @@ class EspnMapperTest {
         val domainGames = response.toDomain()
 
         assertThat(domainGames).hasSize(1)
-        // Post-temporada mantiene el formato sin prefijo — misma ambigüedad de hoy,
-        // fuera de alcance de la separación pre-temporada/temporada regular.
-        assertThat(domainGames[0].weekId).isEqualTo("2025-week-01")
+        // Con prefijo propio para no chocar con las semanas de temporada regular.
+        assertThat(domainGames[0].weekId).isEqualTo("2025-post-week-01")
         assertThat(domainGames[0].seasonType).isEqualTo(SeasonType.POSTSEASON)
     }
 

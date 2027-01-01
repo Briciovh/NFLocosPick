@@ -1,4 +1,6 @@
+import { computeWinners } from "../src/espn";
 import { gamesNeedSync, runSync, MetaDoc, SyncStore, WeekDoc } from "../src/nflSync";
+import scoreboardFixture from "./fixtures/espn_scoreboard.json";
 
 const NOW = Date.parse("2026-12-31T20:00:00Z");
 const MIN = 60_000;
@@ -108,5 +110,23 @@ describe("runSync", () => {
     expect(week.games[0]).toMatchObject({ status: "SCHEDULED", postponed: true, homeScore: null });
     expect(gamesNeedSync(week, NOW + 30 * MIN)).toBe(false);
     expect(gamesNeedSync(week, NOW + 61 * MIN)).toBe(true);
+  });
+
+  it("maps the ESPN payload so computeWinners lines up by gameId, dropping malformed events", async () => {
+    const { store, weeks } = memoryStore();
+    const events = [...scoreboardFixture.events, { id: "broken", date: "x", competitions: [] }];
+
+    await runSync(store, fetcherWith(events), NOW);
+
+    const games = weeks.get("2026-regular-17")!.games;
+    expect(games.map((g) => g.id)).toEqual(["401671876", "401671877"]);
+    expect(games[0]).toMatchObject({
+      homeTeamAbbr: "KC",
+      awayTeamAbbr: "LV",
+      homeScore: 28,
+      awayScore: 14,
+      status: "FINAL",
+    });
+    expect([...computeWinners(games)]).toEqual([["401671876", "KC"]]);
   });
 });

@@ -32,7 +32,7 @@ export async function deleteGroupCompletely(groupId: string, uid: string): Promi
     throw new HttpsError("permission-denied", "Solo el creador del grupo puede eliminarlo.");
   }
 
-  // Borrar primero SOLO el doc del grupo: si `scoreGroupForWeek` / `scheduledScoring`
+  // Borrar primero SOLO el doc del grupo: si `scoreGroupForWeek` / `scoreFinishedGames`
   // corre concurrentemente, su `groups/{groupId}.get()` verá el doc inexistente y
   // abortará temprano, en vez de re-crear `weeks/**/results` huérfanos tras el barrido.
   await groupRef.delete();

@@ -141,4 +141,24 @@ describe("scoreGroupForWeek (Firestore emulator)", () => {
     expect(results.g1.isCorrect).toBe(true);
     expect((await standingRef("u1").get()).data()!.weeklyBreakdown).toEqual({ "2027-post-week-01": 1 });
   });
+
+  it("keeps the full week total when two runs overlap", async () => {
+    await picksRef("u1").set({ g1: { pickedTeam: "KC" }, g2: { pickedTeam: "SF" } });
+
+    await Promise.all([
+      scoreGroupForWeek(GROUP, WEEK, ["u1"], new Map([["g1", "KC"], ["g2", "SF"]])),
+      scoreGroupForWeek(GROUP, WEEK, ["u1"], new Map([["g1", "KC"]])),
+    ]);
+
+    expect((await standingRef("u1").get()).data()!.weeklyBreakdown[WEEK]).toBe(2);
+  });
+
+  it("keeps hidden/hiddenAt on an archived standing", async () => {
+    await standingRef("u1").set({ totalPoints: 0, weeklyBreakdown: {}, hidden: true, hiddenAt: 5 });
+    await picksRef("u1").set({ g1: { pickedTeam: "KC" } });
+
+    await scoreGroupForWeek(GROUP, WEEK, ["u1"], new Map([["g1", "KC"]]));
+
+    expect((await standingRef("u1").get()).data()).toMatchObject({ totalPoints: 1, hidden: true, hiddenAt: 5 });
+  });
 });

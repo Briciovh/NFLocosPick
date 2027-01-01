@@ -81,6 +81,17 @@ class EspnMapperTest {
     }
 
     @Test
+    fun `postseason weekId does not collide with regular season`() {
+        val response = EspnScoreboardResponse(
+            events = listOf(
+                singleEvent(id = "5", homeAbbr = "KC", awayAbbr = "LV", seasonType = 3, weekNumber = 1)
+            )
+        )
+
+        assertThat(response.toDomain().single().weekId).isEqualTo("2025-post-week-01")
+    }
+
+    @Test
     fun `toDomain handles malformed events gracefully`() {
         // Given
         val response = EspnScoreboardResponse(

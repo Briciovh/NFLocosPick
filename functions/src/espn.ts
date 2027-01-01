@@ -53,11 +53,12 @@ export function toSeasonType(type: number): SeasonType {
 
 // Keep in sync with EspnMapper.kt::buildWeekId (Android) — both must produce
 // byte-for-byte identical weekIds, since picks are written client-side and
-// scored server-side against the same id. Postseason keeps the unprefixed
-// format (same ambiguity as today) — out of scope for the preseason split.
+// scored server-side against the same id. Postseason uses "-post-week-" so it
+// never collides with regular-season weeks 1..5 of the same calendar year.
 export function buildWeekId(year: number, weekNumber: number, seasonType: SeasonType): string {
   const nn = String(weekNumber).padStart(2, "0");
-  return seasonType === "PRESEASON" ? `${year}-pre-week-${nn}` : `${year}-week-${nn}`;
+  const prefix = { PRESEASON: "pre-week", REGULAR: "week", POSTSEASON: "post-week" }[seasonType];
+  return `${year}-${prefix}-${nn}`;
 }
 
 /**

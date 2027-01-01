@@ -44,10 +44,14 @@ internal fun SeasonType.toEspnSeasonTypeParam(): Int = when (this) {
 
 // Keep in sync with functions/src/espn.ts::buildWeekId — ambos deben producir el mismo
 // weekId, ya que los picks se escriben en el cliente y se puntúan en Cloud Functions.
-// Post-temporada se deja sin prefijo (misma ambigüedad de hoy, fuera de alcance).
+// Post-temporada usa "-post-week-" para no chocar con las semanas 1..5 de temporada regular.
 private fun buildWeekId(year: Int, weekNumber: Int, seasonType: SeasonType): String {
     val nn = weekNumber.toString().padStart(2, '0')
-    return if (seasonType == SeasonType.PRESEASON) "$year-pre-week-$nn" else "$year-week-$nn"
+    return when (seasonType) {
+        SeasonType.PRESEASON  -> "$year-pre-week-$nn"
+        SeasonType.REGULAR    -> "$year-week-$nn"
+        SeasonType.POSTSEASON -> "$year-post-week-$nn"
+    }
 }
 
 private fun EspnEvent.toGame(): Game {

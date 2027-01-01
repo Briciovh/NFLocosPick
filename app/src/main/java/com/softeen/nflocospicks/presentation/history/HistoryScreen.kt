@@ -322,8 +322,10 @@ private fun formatWeekId(weekId: String): String {
     // "2025-week-12" → "SEMANA 12 · 2025"
     val parts = weekId.split("-")
     val year   = parts.getOrNull(0) ?: return weekId
-    val number = parts.getOrNull(2) ?: return weekId
-    return "SEMANA $number · $year"
+    if (parts.size < 3) return weekId
+    val number = parts.last()
+    val label = if (parts[1] == "post") "POSTEMPORADA" else "SEMANA"
+    return "$label $number · $year"
 }
 
 @Preview(showBackground = true, backgroundColor = 0xFF0B2156)

@@ -129,4 +129,16 @@ describe("scoreGroupForWeek (Firestore emulator)", () => {
     expect((await standingRef("b").get()).data()!.totalPoints).toBe(0);
     expect((await standingRef("c").get()).data()!.totalPoints).toBe(1);
   });
+
+  it("scores postseason picks saved by older apps without the post- prefix", async () => {
+    const week = (id: string) => db.collection("groups").doc(GROUP).collection("weeks").doc(id);
+    await week("2027-week-01").collection("picks").doc("u1").set({ g1: { pickedTeam: "KC" } });
+    const winners = new Map<string, string | null>([["g1", "KC"]]);
+
+    expect(await scoreGroupForWeek(GROUP, "2027-post-week-01", ["u1"], winners)).toBe(1);
+
+    const results = (await week("2027-week-01").collection("results").doc("u1").get()).data()!;
+    expect(results.g1.isCorrect).toBe(true);
+    expect((await standingRef("u1").get()).data()!.weeklyBreakdown).toEqual({ "2027-post-week-01": 1 });
+  });
 });

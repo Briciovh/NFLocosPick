@@ -58,8 +58,8 @@ describe("buildWeekId (parity with Android EspnMapper.buildWeekId)", () => {
     expect(buildWeekId(2025, 4, "PRESEASON")).toBe("2025-pre-week-04");
   });
 
-  it("postseason keeps the unprefixed format (documented ambiguity, matches Android)", () => {
-    expect(buildWeekId(2025, 1, "POSTSEASON")).toBe("2025-week-01");
+  it("postseason: {year}-post-week-{NN}, no collision with regular season", () => {
+    expect(buildWeekId(2025, 1, "POSTSEASON")).toBe("2025-post-week-01");
   });
 });
 

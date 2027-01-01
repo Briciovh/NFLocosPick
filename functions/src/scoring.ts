@@ -35,45 +35,56 @@ export async function scoreGroupForWeek(
   const nowMs = Date.now();
   let scored = 0;
 
+  // Apps anteriores guardan los picks de postemporada sin el prefijo "post-".
+  const legacyWeekId = weekId.replace("-post-week-", "-week-");
+  const weekIds = legacyWeekId === weekId ? [weekId] : [weekId, legacyWeekId];
+
   for (const userId of memberIds) {
-    const picksRef = db
-      .collection("groups").doc(groupId)
-      .collection("weeks").doc(weekId)
-      .collection("picks").doc(userId);
-    const resultsRef = db
-      .collection("groups").doc(groupId)
-      .collection("weeks").doc(weekId)
-      .collection("results").doc(userId);
+    // gameId -> acierto. Si un juego está en ambos documentos gana el de weekId.
+    const correctByGame = new Map<string, boolean>();
+    let newlyScored = 0;
 
-    const [picksSnap, resultsSnap] = await Promise.all([picksRef.get(), resultsRef.get()]);
-    if (!picksSnap.exists) continue;
+    for (const id of weekIds) {
+      const weekRef = db
+        .collection("groups").doc(groupId)
+        .collection("weeks").doc(id);
+      const picksRef = weekRef.collection("picks").doc(userId);
+      const resultsRef = weekRef.collection("results").doc(userId);
 
-    const picks = (picksSnap.data() ?? {}) as Record<string, PickEntry>;
-    const existingResults = (resultsSnap.data() ?? {}) as Record<string, ResultEntry>;
+      const [picksSnap, resultsSnap] = await Promise.all([picksRef.get(), resultsRef.get()]);
+      if (!picksSnap.exists) continue;
 
-    const unsettled = Object.entries(picks).filter(
-      ([gameId]) => existingResults[gameId] === undefined && winners.has(gameId)
-    );
-    if (unsettled.length === 0) continue;
+      const picks = (picksSnap.data() ?? {}) as Record<string, PickEntry>;
+      const existingResults = (resultsSnap.data() ?? {}) as Record<string, ResultEntry>;
+      const resultUpdate: Record<string, ResultEntry> = {};
 
-    const resultUpdate: Record<string, ResultEntry> = {};
-    let newlyCorrect = 0;
+      for (const [gameId, pick] of Object.entries(picks)) {
+        // Ignora juegos de otra semana (el id viejo se reutiliza en septiembre).
+        if (!winners.has(gameId)) continue;
 
-    for (const [gameId, pick] of unsettled) {
-      const winner = winners.get(gameId) ?? null;
-      const correct = winner !== null && pick.pickedTeam === winner;
-      if (correct) newlyCorrect++;
-      resultUpdate[gameId] = {
-        isCorrect: correct,
-        scoredAt: nowMs,
-        winnerTeamAbbr: winner ?? "",
-      };
-      scored++;
+        const existing = existingResults[gameId];
+        let correct = existing?.isCorrect === true;
+        if (existing === undefined) {
+          const winner = winners.get(gameId) ?? null;
+          correct = winner !== null && pick.pickedTeam === winner;
+          resultUpdate[gameId] = {
+            isCorrect: correct,
+            scoredAt: nowMs,
+            winnerTeamAbbr: winner ?? "",
+          };
+          newlyScored++;
+        }
+        if (!correctByGame.has(gameId)) correctByGame.set(gameId, correct);
+      }
+
+      if (Object.keys(resultUpdate).length > 0) {
+        batch.set(resultsRef, resultUpdate, { merge: true });
+      }
     }
-    batch.set(resultsRef, resultUpdate, { merge: true });
 
-    const alreadyCorrect = Object.values(existingResults).filter((r) => r.isCorrect === true).length;
-    const totalWeekCorrect = alreadyCorrect + newlyCorrect;
+    if (newlyScored === 0) continue;
+    scored += newlyScored;
+    const totalWeekCorrect = [...correctByGame.values()].filter(Boolean).length;
 
     const standingsRef = db
       .collection("standings").doc(groupId)

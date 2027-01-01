@@ -82,7 +82,8 @@ class FirebaseHistoryDataSource @Inject constructor(
             )
         }
 
-        return entries.sortedByDescending { it.weekId }
+        // Por fecha: como texto, "post-week" quedaría antes que "week".
+        return entries.sortedByDescending { entry -> entry.picks.maxOf { it.game.kickoffTime } }
     }
 
     private fun Map<String, Any>.toGame(): Game? {

@@ -294,3 +294,13 @@ describe("standings/{g}/members/{uid}", () => {
     );
   });
 });
+
+describe("nflWeeks / nflMeta", () => {
+  it("signed-in users can read but never write", async () => {
+    for (const path of ["nflWeeks/2026-regular-17", "nflMeta/current"]) {
+      await assertSucceeds(getDoc(doc(alice(), path)));
+      await assertFails(getDoc(doc(anon(), path)));
+      await assertFails(setDoc(doc(alice(), path), { games: [] }));
+    }
+  });
+});

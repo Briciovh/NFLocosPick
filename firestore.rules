@@ -170,6 +170,17 @@ service cloud.firestore {
       }
     }
 
+    // ── Calendario NFL ────────────────────────────────────────────────────────
+    // Solo lo escribe la Cloud Function "syncScoreboard" (Admin SDK).
+    match /nflWeeks/{weekDocId} {
+      allow read:  if request.auth != null;
+      allow write: if false;
+    }
+    match /nflMeta/{docId} {
+      allow read:  if request.auth != null;
+      allow write: if false;
+    }
+
     // ── Standings (PR-7) ─────────────────────────────────────────────────────
     match /standings/{groupId}/members/{userId} {
       allow read: if request.auth != null

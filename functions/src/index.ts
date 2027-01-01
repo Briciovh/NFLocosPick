@@ -10,6 +10,8 @@ import { deleteGroupCompletely } from "./groupDeletion";
 import { removeGroupMember as removeGroupMemberImpl, unblockGroupMember as unblockGroupMemberImpl } from "./groupMembers";
 import { seedGlobalStanding } from "./globalGroup";
 import { deactivateInactiveUsers, reactivateUser } from "./inactivity";
+import { fetchScoreboard, runSync } from "./nflSync";
+import { firestoreSyncStore } from "./firestoreSyncStore";
 
 initializeApp();
 
@@ -210,3 +212,15 @@ export const reactivateAccount = onCall(async (request) => {
   await reactivateUser(uid);
   return { success: true };
 });
+
+/**
+ * Copia el calendario y los marcadores de ESPN a Firestore. Corre cada 2 minutos,
+ * pero solo consulta ESPN cuando hay algo pendiente (ver nflSync.ts).
+ */
+export const syncScoreboard = onSchedule(
+  { schedule: "every 2 minutes", timeoutSeconds: 120, maxInstances: 1 },
+  async () => {
+    const result = await runSync(firestoreSyncStore(), fetchScoreboard, Date.now());
+    if (result !== "idle") logger.info(`syncScoreboard: ${result}`);
+  }
+);

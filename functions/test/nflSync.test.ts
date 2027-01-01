@@ -77,7 +77,7 @@ describe("runSync", () => {
       throw new Error("ESPN scoreboard request failed: 403");
     });
 
-    await expect(runSync(store, failing, NOW + 6 * MIN)).rejects.toThrow("403");
+    await expect(runSync(store, failing, NOW + 10 * MIN)).rejects.toThrow("403");
 
     expect(weeks.get("2026-regular-17")).toBe(saved);
     expect(meta()?.lastError).toContain("403");
@@ -88,9 +88,22 @@ describe("runSync", () => {
     const { store, weeks } = memoryStore();
     await runSync(store, fetcherWith([event("in", "STATUS_IN_PROGRESS")]), NOW);
 
-    await expect(runSync(store, fetcherWith([]), NOW + 6 * MIN)).rejects.toThrow("no games");
+    await expect(runSync(store, fetcherWith([]), NOW + 10 * MIN)).rejects.toThrow("no games");
 
     expect(weeks.get("2026-regular-17")?.games).toHaveLength(1);
+  });
+
+  it("queries ESPN at most every 10 minutes while games are pending", async () => {
+    for (const ev of [event("in", "STATUS_IN_PROGRESS"), event("pre", "STATUS_SCHEDULED")]) {
+      const { store, weeks } = memoryStore();
+      await runSync(store, fetcherWith([ev]), NOW);
+      // Muy pasado el kickoff: antes consultaba en cada corrida.
+      const week = weeks.get("2026-regular-17")!;
+      week.games[0].kickoffTime = NOW - 4 * 60 * MIN;
+
+      expect(gamesNeedSync(week, NOW + 8 * MIN)).toBe(false);
+      expect(gamesNeedSync(week, NOW + 10 * MIN - 1_000)).toBe(true);
+    }
   });
 
   it("does not call ESPN when nothing is pending", async () => {

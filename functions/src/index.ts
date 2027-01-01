@@ -188,7 +188,8 @@ export const reactivateAccount = onCall(async (request) => {
 
 /**
  * Copia el calendario y los marcadores de ESPN a Firestore. Corre cada 2 minutos,
- * pero solo consulta ESPN cuando hay algo pendiente (ver nflSync.ts).
+ * pero solo consulta ESPN cuando hay algo pendiente, y con partidos en curso a lo
+ * más cada 10 minutos (ver nflSync.ts).
  */
 export const syncScoreboard = onSchedule(
   { schedule: "every 2 minutes", timeoutSeconds: 120, maxInstances: 1 },

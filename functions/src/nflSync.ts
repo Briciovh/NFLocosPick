@@ -4,11 +4,12 @@ const SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/football/n
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
-const LIVE_REFRESH_MS = 5 * MINUTE;
-const FINAL_WATCH_AFTER_MS = 2.5 * HOUR;
+// Mínimo entre consultas con partidos en curso. El margen de 30 s evita que el
+// desfase del programador recorra la consulta a la corrida siguiente (12 min).
+const LIVE_REFRESH_MS = 10 * MINUTE - 30_000;
 const POSTPONED_RETRY_MS = HOUR;
 const CALENDAR_REFRESH_MS = 24 * HOUR;
-const ERROR_BACKOFF_MS = 5 * MINUTE;
+const ERROR_BACKOFF_MS = LIVE_REFRESH_MS;
 const STALE_ALERT_MS = 26 * HOUR;
 
 /** Mismos campos que el modelo Game de Android. */
@@ -179,8 +180,7 @@ export function gamesNeedSync(week: WeekDoc, now: number): boolean {
   return week.games.some((g) => {
     if (g.status === "FINAL" || g.kickoffTime > now) return false;
     if (g.postponed) return age >= POSTPONED_RETRY_MS;
-    if (g.status === "SCHEDULED") return true;
-    return age >= LIVE_REFRESH_MS || now - g.kickoffTime >= FINAL_WATCH_AFTER_MS;
+    return age >= LIVE_REFRESH_MS;
   });
 }
 

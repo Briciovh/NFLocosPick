@@ -1,5 +1,6 @@
 package com.softeen.nflocospicks.presentation.picks
 
+import androidx.annotation.StringRes
 import com.softeen.nflocospicks.domain.model.Game
 
 data class GamePickItem(
@@ -17,5 +18,8 @@ sealed class PickUiState {
         val isPreseason: Boolean = false,
         val isRefreshing: Boolean = false
     ) : PickUiState()
-    data class Error(val message: String) : PickUiState()
+    data class Error(
+        val message: String? = null,
+        @StringRes val messageRes: Int? = null   // tiene prioridad sobre message
+    ) : PickUiState()
 }

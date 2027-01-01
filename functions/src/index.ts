@@ -15,6 +15,8 @@ import { firestoreSyncStore } from "./firestoreSyncStore";
 
 initializeApp();
 
+const SCORING_RETRY_WINDOW_MS = 6 * 60 * 60 * 1000;
+
 /**
  * Puntuación automática: cuando syncScoreboard marca un partido como FINAL.
  * retry: si falla algún grupo, el evento se reintenta (el scoring es idempotente).
@@ -25,6 +27,11 @@ export const scoreFinishedGames = onDocumentWritten(
     const before = event.data?.before.data() as WeekDoc | undefined;
     const after = event.data?.after.data() as WeekDoc | undefined;
     if (!hasNewFinals(before, after)) return;
+    // Tope a los reintentos de un fallo permanente.
+    if (Date.now() - Date.parse(event.time) > SCORING_RETRY_WINDOW_MS) {
+      logger.error(`scoreFinishedGames: se abandona el reintento (${event.params.weekDocId})`);
+      return;
+    }
     const scored = await scoreWeekForAllGroups(event.params.weekDocId);
     logger.info(`scoreFinishedGames: ${scored} picks puntuados (${event.params.weekDocId})`);
   }

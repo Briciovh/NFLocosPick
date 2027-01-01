@@ -1,96 +1,118 @@
 package com.softeen.nflocospicks.data.repository
 
-import com.google.firebase.firestore.FirebaseFirestore
-import timber.log.Timber
 import com.softeen.nflocospicks.BuildConfig
-import com.softeen.nflocospicks.data.remote.espn.EspnApiService
-import com.softeen.nflocospicks.data.remote.espn.resolveCurrentSeasonWeek
-import com.softeen.nflocospicks.data.remote.espn.todayDateParam
-import com.softeen.nflocospicks.data.remote.espn.toDomain
-import com.softeen.nflocospicks.data.remote.espn.toEspnSeasonTypeParam
+import com.softeen.nflocospicks.data.remote.firebase.FirebaseScheduleDataSource
+import com.softeen.nflocospicks.data.remote.firebase.ScheduleMeta
+import com.softeen.nflocospicks.data.remote.firebase.Snapshot
+import com.softeen.nflocospicks.data.remote.firebase.scheduleWeekDocId
 import com.softeen.nflocospicks.domain.model.Game
 import com.softeen.nflocospicks.domain.model.GameStatus
+import com.softeen.nflocospicks.domain.model.NflSeasonCalendar
+import com.softeen.nflocospicks.domain.model.ScheduleWeek
 import com.softeen.nflocospicks.domain.model.SeasonType
 import com.softeen.nflocospicks.domain.repository.ScheduleRepository
-import kotlinx.coroutines.tasks.await
+import com.softeen.nflocospicks.domain.repository.ScheduleUnavailableException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 
+/** Espera máxima por la primera respuesta antes de avisar al usuario. */
+internal const val FIRST_RESPONSE_TIMEOUT_MS = 15_000L
+
+/**
+ * SOLO para builds debug: desplaza el kickoffTime de la semana vigente 24 h al
+ * futuro para poder probar picks. Solo en juegos SCHEDULED, nunca en release.
+ */
+private const val DEBUG_KICKOFF_OFFSET_MS = 24 * 60 * 60 * 1000L
+
+@OptIn(ExperimentalCoroutinesApi::class)
 class ScheduleRepositoryImpl @Inject constructor(
-    private val espnApiService: EspnApiService,
-    private val firestore: FirebaseFirestore
+    private val dataSource: FirebaseScheduleDataSource
 ) : ScheduleRepository {
 
-    companion object {
-        /**
-         * SOLO para builds debug: desplaza el kickoffTime 24h al futuro para
-         * poder testear picks durante la temporada muerta. Solo se aplica a
-         * juegos aún SCHEDULED — nunca a juegos IN_PROGRESS o FINAL, porque
-         * eso los dejaría "desbloqueados" con el resultado ya conocido.
-         * Nunca se aplica en release.
-         */
-        private const val DEBUG_KICKOFF_OFFSET_MS = 24 * 60 * 60 * 1000L  // 24 h hacia el futuro
-    }
+    // (groupId, weekId) -> partidos ya guardados, para no reescribir sin cambios.
+    private val cached = ConcurrentHashMap<Pair<String, String>, List<Game>>()
 
-    override suspend fun getCurrentWeekGames(groupId: String): List<Game> {
-        val calendarResponse = espnApiService.getScoreboard(dates = todayDateParam())
-        val (seasonType, weekNumber) = calendarResponse.leagues.resolveCurrentSeasonWeek()
-            ?: return emptyList()
-
-        val games = espnApiService.getScoreboardForWeek(seasonType, weekNumber)
-            .toDomain()
-            .withDebugKickoffOffset()
-
-        if (games.isNotEmpty()) {
-            cacheGamesToFirestore(groupId, games)
-        }
-
-        return games
-    }
-
-    // A propósito SIN cache en Firestore y SIN el offset de debug (ver
-    // KDoc en ScheduleRepository.getGamesForWeek): cachear semanas solo
-    // navegadas llenaría el historial de semanas sin picks, y el offset de
-    // debug haría que cualquier semana futura pareciera arrancar mañana,
-    // justo lo que esta función existe para evitar.
-    override suspend fun getGamesForWeek(seasonType: SeasonType, weekNumber: Int): List<Game> =
-        espnApiService.getScoreboardForWeek(seasonType.toEspnSeasonTypeParam(), weekNumber).toDomain()
-
-    private fun List<Game>.withDebugKickoffOffset(): List<Game> = map { game ->
-        if (BuildConfig.DEBUG && game.status == GameStatus.SCHEDULED) {
-            game.copy(kickoffTime = System.currentTimeMillis() + DEBUG_KICKOFF_OFFSET_MS)
-        } else {
-            game
-        }
-    }
-
-    /**
-     * Persiste un resumen de los juegos en Firestore bajo
-     * groups/{groupId}/weeks/{weekId}.
-     * Scores omitidos — son datos live que caducan; se obtienen en PR-6.
-     * Errores no fatales: el usuario ve los juegos aunque Firestore falle.
-     */
-    private suspend fun cacheGamesToFirestore(groupId: String, games: List<Game>) {
-        try {
-            val weekId = games.first().weekId
-            val serialized = games.map { game ->
-                mapOf(
-                    "id"           to game.id,
-                    "weekId"       to game.weekId,
-                    "homeTeam"     to game.homeTeam,
-                    "awayTeam"     to game.awayTeam,
-                    "homeTeamAbbr" to game.homeTeamAbbr,
-                    "awayTeamAbbr" to game.awayTeamAbbr,
-                    "kickoffTime"  to game.kickoffTime,
-                    "status"       to game.status.name
-                )
+    override fun observeCurrentWeek(groupId: String): Flow<ScheduleWeek> =
+        observeMeta()
+            .flatMapLatest { meta ->
+                val docId = meta.weekDocId
+                if (docId != null) {
+                    observeAndCache(groupId, docId)
+                } else {
+                    dataSource.observeSeason(meta.season).map { upcomingOrLast(it) }
+                }
             }
-            firestore
-                .collection("groups").document(groupId)
-                .collection("weeks").document(weekId)
-                .set(mapOf("games" to serialized))
-                .await()
-        } catch (e: Exception) {
-            Timber.w(e, "No se pudo cachear juegos en Firestore (no fatal)")
+            .distinctUntilChanged()
+            .map { it.withDebugKickoffOffset() }
+            .requireFirstResponse()
+
+    override fun observeWeek(seasonType: SeasonType, weekNumber: Int): Flow<ScheduleWeek> =
+        observeMeta()
+            .flatMapLatest { meta ->
+                val docId = scheduleWeekDocId(meta.season, seasonType, weekNumber)
+                dataSource.observeWeek(docId)
+                    .map { it.value ?: ScheduleWeek("", seasonType, weekNumber, emptyList()) }
+                    .distinctUntilChanged()
+                    .map { if (docId == meta.weekDocId) it.withDebugKickoffOffset() else it }
+            }
+            .requireFirstResponse()
+
+    // nflMeta cambia en cada sincronización; solo interesan season y weekDocId.
+    private fun observeMeta(): Flow<ScheduleMeta> =
+        dataSource.observeMeta()
+            .map { it.value ?: throw ScheduleUnavailableException() }
+            .distinctUntilChanged()
+
+    private fun observeAndCache(groupId: String, docId: String): Flow<ScheduleWeek> =
+        dataSource.observeWeek(docId).map { snapshot ->
+            val week = snapshot.value ?: throw ScheduleUnavailableException()
+            if (!snapshot.fromCache) cacheIfChanged(groupId, week)
+            week
+        }
+
+    private fun cacheIfChanged(groupId: String, week: ScheduleWeek) {
+        if (week.weekId.isEmpty() || week.games.isEmpty()) return
+        // Solo los campos que se guardan: un cambio de marcador no reescribe.
+        val summary = week.games.map { it.copy(homeScore = null, awayScore = null) }
+        if (cached.put(groupId to week.weekId, summary) == summary) return
+        dataSource.cacheGames(groupId, week.weekId, week.games)
+    }
+
+    // Entre semanas o fuera de temporada: la próxima con partidos o, si no hay, la última.
+    private fun upcomingOrLast(snapshot: Snapshot<List<ScheduleWeek>>): ScheduleWeek {
+        val weeks = snapshot.value
+            .filter { it.games.isNotEmpty() && NflSeasonCalendar.indexOf(it.seasonType, it.weekNumber) >= 0 }
+            .sortedBy { NflSeasonCalendar.indexOf(it.seasonType, it.weekNumber) }
+        val now = System.currentTimeMillis()
+        return weeks.firstOrNull { week -> week.games.any { it.kickoffTime > now } }
+            ?: weeks.lastOrNull()
+            ?: throw ScheduleUnavailableException()
+    }
+
+    private fun ScheduleWeek.withDebugKickoffOffset(): ScheduleWeek =
+        if (!BuildConfig.DEBUG) this
+        else copy(games = games.map { game ->
+            if (game.status != GameStatus.SCHEDULED) game
+            else game.copy(kickoffTime = System.currentTimeMillis() + DEBUG_KICKOFF_OFFSET_MS)
+        })
+
+    // El límite aplica solo a la primera emisión; después el listener puede callar horas.
+    private fun <T> Flow<T>.requireFirstResponse(): Flow<T> = channelFlow {
+        val timeout = launch {
+            delay(FIRST_RESPONSE_TIMEOUT_MS)
+            throw ScheduleUnavailableException()
+        }
+        collect {
+            timeout.cancel()
+            send(it)
         }
     }
 }

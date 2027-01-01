@@ -69,7 +69,8 @@ export async function scoreGroupForWeek(
           let correct = existing?.isCorrect === true;
           if (existing === undefined) {
             const winner = winners.get(gameId) ?? null;
-            correct = winner !== null && pick.pickedTeam === winner;
+            // El cliente escribe este documento: puede traer cualquier cosa.
+            correct = winner !== null && pick?.pickedTeam === winner;
             resultUpdate[gameId] = {
               isCorrect: correct,
               scoredAt: nowMs,

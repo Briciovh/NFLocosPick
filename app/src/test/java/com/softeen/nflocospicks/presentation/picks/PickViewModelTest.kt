@@ -1,6 +1,7 @@
 package com.softeen.nflocospicks.presentation.picks
 
 import androidx.lifecycle.SavedStateHandle
+import com.softeen.nflocospicks.R
 import com.softeen.nflocospicks.analytics.AppLogger
 import com.softeen.nflocospicks.data.mock.MockDataProvider
 import com.softeen.nflocospicks.domain.model.Game
@@ -9,20 +10,25 @@ import com.softeen.nflocospicks.domain.model.MockSessionState
 import com.softeen.nflocospicks.domain.model.NflSeasonCalendar
 import com.softeen.nflocospicks.domain.model.Pick
 import com.softeen.nflocospicks.domain.model.SeasonType
+import com.softeen.nflocospicks.domain.model.ScheduleWeek
 import com.softeen.nflocospicks.domain.model.User
 import com.softeen.nflocospicks.domain.model.UserPreferences
 import com.softeen.nflocospicks.domain.repository.MockSessionRepository
+import com.softeen.nflocospicks.domain.repository.ScheduleUnavailableException
 import com.softeen.nflocospicks.domain.repository.UserPreferencesRepository
 import com.softeen.nflocospicks.domain.repository.UserRepository
-import com.softeen.nflocospicks.domain.usecase.GetCurrentWeekGamesUseCase
-import com.softeen.nflocospicks.domain.usecase.GetGamesForWeekUseCase
-import com.softeen.nflocospicks.domain.usecase.GetWeekPicksUseCase
+import com.softeen.nflocospicks.domain.usecase.ObserveCurrentWeekUseCase
+import com.softeen.nflocospicks.domain.usecase.ObserveWeekUseCase
+import com.softeen.nflocospicks.domain.usecase.ObserveWeekPicksUseCase
 import com.softeen.nflocospicks.domain.usecase.ScoreWeekPicksUseCase
 import com.softeen.nflocospicks.domain.usecase.SubmitPickUseCase
 import com.softeen.nflocospicks.util.MainCoroutineRule
 import io.mockk.*
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -40,21 +46,22 @@ class PickViewModelTest {
 
     // ── Mocks ─────────────────────────────────────────────────────────────────
 
-    private val getGamesUseCase        = mockk<GetCurrentWeekGamesUseCase>()
-    private val getGamesForWeekUseCase = mockk<GetGamesForWeekUseCase>()
-    private val getPicksUseCase        = mockk<GetWeekPicksUseCase>()
+    private val currentWeekUseCase        = mockk<ObserveCurrentWeekUseCase>()
+    private val observeWeekUseCase = mockk<ObserveWeekUseCase>()
+    private val picksUseCase        = mockk<ObserveWeekPicksUseCase>()
     private val submitPickUseCase      = mockk<SubmitPickUseCase>()
     private val scoreUseCase           = mockk<ScoreWeekPicksUseCase>()
     private val userRepo               = mockk<UserRepository>()
     private val prefsRepo              = mockk<UserPreferencesRepository>()
     private val mockSessionRepo        = mockk<MockSessionRepository>()
     private val logger                 = mockk<AppLogger>(relaxed = true)
+    private val picks                  = MutableStateFlow<Map<String, Pick>>(emptyMap())
 
     private val testUser = User(uid = "user1", displayName = "Test", email = "t@t.com", photoUrl = null)
 
-    // Semana regular 12 — coincide con lo que getGamesUseCase (la "semana
+    // Semana regular 12 — coincide con lo que currentWeekUseCase (la "semana
     // actual") devuelve por defecto, así que init la resuelve como el tab
-    // seleccionado sin pasar por getGamesForWeekUseCase.
+    // seleccionado sin pasar por observeWeekUseCase.
     private val testGame = Game(
         id           = "game1",
         weekId       = "2025-week-12",
@@ -71,23 +78,27 @@ class PickViewModelTest {
 
     // ── Setup ─────────────────────────────────────────────────────────────────
 
+    private fun week(vararg games: Game) = games.first().let {
+        ScheduleWeek(it.weekId, it.seasonType, it.weekNumber, games.toList())
+    }
+
     @Before
     fun setUp() {
         every { userRepo.getCurrentUser() }       returns testUser
         every { prefsRepo.preferencesFlow }       returns flowOf(UserPreferences())
         every { mockSessionRepo.sessionFlow }     returns flowOf(MockSessionState())
-        coEvery { getGamesUseCase(any()) }        returns listOf(testGame)
-        coEvery { getGamesForWeekUseCase(any(), any()) } returns listOf(testGame)
-        coEvery { getPicksUseCase(any(), any(), any()) } returns emptyMap()
+        every { currentWeekUseCase(any()) }        returns flowOf(week(testGame))
+        every { observeWeekUseCase(any(), any()) } returns flowOf(week(testGame))
+        every { picksUseCase(any(), any(), any()) } returns picks
         coEvery { scoreUseCase(any()) }           returns 0
     }
 
     // ── Factory ───────────────────────────────────────────────────────────────
 
     private fun viewModel(groupId: String = "real-group-1") = PickViewModel(
-        getCurrentWeekGamesUseCase = getGamesUseCase,
-        getGamesForWeekUseCase     = getGamesForWeekUseCase,
-        getWeekPicksUseCase        = getPicksUseCase,
+        observeCurrentWeekUseCase = currentWeekUseCase,
+        observeWeekUseCase     = observeWeekUseCase,
+        observeWeekPicksUseCase        = picksUseCase,
         submitPickUseCase          = submitPickUseCase,
         scoreWeekPicksUseCase      = scoreUseCase,
         userRepository             = userRepo,
@@ -114,10 +125,12 @@ class PickViewModelTest {
     @Test
     fun `after init, isCorrect is populated from the picks use case`() = runTest(coroutineRule.dispatcher) {
         val finalGame = testGame.copy(status = GameStatus.FINAL)
-        coEvery { getGamesUseCase(any()) } returns listOf(finalGame)
-        coEvery { getPicksUseCase(any(), any(), any()) } returns mapOf(
+        every { currentWeekUseCase(any()) } returns flowOf(week(finalGame))
+        picks.value = mapOf(
             finalGame.id to Pick(gameId = finalGame.id, pickedTeam = "KC", isCorrect = true, scoredAt = 123L)
         )
+
+        every { observeWeekUseCase(any(), any()) } returns flowOf(week(finalGame))
 
         val vm = viewModel()
 
@@ -127,7 +140,7 @@ class PickViewModelTest {
 
     @Test
     fun `isCorrect stays null when the game has no scored pick yet`() = runTest(coroutineRule.dispatcher) {
-        // setUp() ya deja getPicksUseCase devolviendo emptyMap()
+        // setUp() ya deja picksUseCase devolviendo emptyMap()
         val vm = viewModel()
 
         val state = vm.uiState.value as PickUiState.Success
@@ -141,7 +154,8 @@ class PickViewModelTest {
             seasonType = SeasonType.PRESEASON,
             weekNumber = 2
         )
-        coEvery { getGamesUseCase(any()) } returns listOf(preseasonGame)
+        every { observeWeekUseCase(SeasonType.PRESEASON, 2) } returns flowOf(week(preseasonGame))
+        every { currentWeekUseCase(any()) } returns flowOf(week(preseasonGame))
 
         val vm = viewModel()
 
@@ -154,7 +168,9 @@ class PickViewModelTest {
         // Reproduce el bug: kickoffTime corrupto hacia el futuro (p.ej. hack de debug)
         // en un juego que ESPN ya reporta como FINAL no debe dejarlo desbloqueado.
         val finalGame = testGame.copy(status = GameStatus.FINAL, kickoffTime = Long.MAX_VALUE)
-        coEvery { getGamesUseCase(any()) } returns listOf(finalGame)
+        every { currentWeekUseCase(any()) } returns flowOf(week(finalGame))
+
+        every { observeWeekUseCase(any(), any()) } returns flowOf(week(finalGame))
 
         val vm = viewModel()
 
@@ -163,8 +179,10 @@ class PickViewModelTest {
     }
 
     @Test
-    fun `submitPick on unlocked game updates pickedTeam in state`() = runTest(coroutineRule.dispatcher) {
-        coEvery { submitPickUseCase(any(), any(), any(), any(), any(), any(), any()) } just Runs
+    fun `submitPick on unlocked game shows the pick emitted by the listener`() = runTest(coroutineRule.dispatcher) {
+        coEvery { submitPickUseCase(any(), any(), any(), any(), any(), any(), any()) } answers {
+            picks.value = mapOf("game1" to Pick("game1", "KC", null, null))
+        }
 
         val vm = viewModel()
         vm.submitPick(gameId = "game1", teamAbbr = "KC", kickoffTime = Long.MAX_VALUE, status = GameStatus.SCHEDULED)
@@ -175,7 +193,7 @@ class PickViewModelTest {
     }
 
     @Test
-    fun `submitPick reverts optimistic update and sets errorMessage when use case throws`() = runTest(coroutineRule.dispatcher) {
+    fun `submitPick keeps the stored pick and sets errorMessage when use case throws`() = runTest(coroutineRule.dispatcher) {
         coEvery {
             submitPickUseCase(any(), any(), any(), any(), any(), any(), any())
         } throws IllegalStateException("El partido ya comenzó, no puedes cambiar tu pick")
@@ -183,7 +201,7 @@ class PickViewModelTest {
         val vm = viewModel()
         vm.submitPick(gameId = "game1", teamAbbr = "KC", kickoffTime = Long.MAX_VALUE, status = GameStatus.SCHEDULED)
 
-        // Estado revertido — pick sigue en null
+        // Sin escritura, el pick sigue en null
         val state = vm.uiState.value as PickUiState.Success
         assertNull(state.items.single().pickedTeam)
         // Mensaje de error visible
@@ -208,22 +226,22 @@ class PickViewModelTest {
     }
 
     @Test
-    fun `triggerSync calls scoreWeekPicksUseCase then reloads the selected week`() = runTest(coroutineRule.dispatcher) {
+    fun `triggerSync calls scoreWeekPicksUseCase without resubscribing`() = runTest(coroutineRule.dispatcher) {
         val vm = viewModel()
         vm.triggerSync()
 
         coVerify(exactly = 1) { scoreUseCase("real-group-1") }
         verify { logger.logEvent(match { it.name == "scoring_completed" && it.params["source"] == "pick_manual_sync" }) }
         // La semana "actual" solo se resuelve una vez (init) — triggerSync recarga
-        // la semana seleccionada vía getGamesForWeekUseCase, no getGamesUseCase de nuevo.
-        coVerify(exactly = 1) { getGamesUseCase("real-group-1") }
-        coVerify(exactly = 1) { getGamesForWeekUseCase(SeasonType.REGULAR, 12) }
+        // la semana seleccionada vía observeWeekUseCase, no currentWeekUseCase de nuevo.
+        verify(exactly = 1) { currentWeekUseCase("real-group-1") }
+        verify(exactly = 1) { observeWeekUseCase(SeasonType.REGULAR, 12) }
     }
 
     // ── Week tabs ────────────────────────────────────────────────────────────
 
     @Test
-    fun `init selects the tab matching the week ESPN reports as current`() = runTest(coroutineRule.dispatcher) {
+    fun `init selects the tab matching the week the server reports as current`() = runTest(coroutineRule.dispatcher) {
         val vm = viewModel()
 
         val expectedIndex = NflSeasonCalendar.indexOf(SeasonType.REGULAR, 12)
@@ -232,59 +250,90 @@ class PickViewModelTest {
     }
 
     @Test
-    fun `init falls back to the default tab when ESPN returns no games`() = runTest(coroutineRule.dispatcher) {
-        coEvery { getGamesUseCase(any()) } returns emptyList()
-        coEvery { getGamesForWeekUseCase(SeasonType.REGULAR, 1) } returns
-            listOf(testGame.copy(weekId = "2025-week-01", weekNumber = 1))
+    fun `init shows an error and never falls back to week 1 when the current week fails`() = runTest(coroutineRule.dispatcher) {
+        every { currentWeekUseCase(any()) } returns flow { throw ScheduleUnavailableException() }
 
         val vm = viewModel()
 
-        assertEquals(NflSeasonCalendar.DEFAULT_INDEX, vm.selectedWeekIndex.value)
+        assertEquals(R.string.picks_load_error, (vm.uiState.value as PickUiState.Error).messageRes)
         assertNull(vm.currentWeekIndex.value)
-        coVerify(exactly = 1) { getGamesForWeekUseCase(SeasonType.REGULAR, 1) }
+        verify(exactly = 0) { observeWeekUseCase(any(), any()) }
     }
 
     @Test
-    fun `init falls back to the default tab when resolving the current week throws`() = runTest(coroutineRule.dispatcher) {
-        coEvery { getGamesUseCase(any()) } throws RuntimeException("Network error")
-        coEvery { getGamesForWeekUseCase(SeasonType.REGULAR, 1) } returns
-            listOf(testGame.copy(weekId = "2025-week-01", weekNumber = 1))
-
+    fun `loadData retries the current week after it failed`() = runTest(coroutineRule.dispatcher) {
+        every { currentWeekUseCase(any()) } returns flow { throw ScheduleUnavailableException() } andThen
+            flowOf(week(testGame))
         val vm = viewModel()
 
+        vm.loadData()
+
         assertTrue(vm.uiState.value is PickUiState.Success)
-        assertEquals(NflSeasonCalendar.DEFAULT_INDEX, vm.selectedWeekIndex.value)
-        assertNull(vm.currentWeekIndex.value)
-        coVerify(exactly = 1) { getGamesForWeekUseCase(SeasonType.REGULAR, 1) }
+        assertEquals(NflSeasonCalendar.indexOf(SeasonType.REGULAR, 12), vm.selectedWeekIndex.value)
+    }
+
+    @Test
+    fun `a live update of the current week does not move the tab the user chose`() = runTest(coroutineRule.dispatcher) {
+        val current = MutableStateFlow(week(testGame))
+        every { currentWeekUseCase(any()) } returns current
+        every { observeWeekUseCase(SeasonType.REGULAR, 3) } returns
+            flowOf(week(testGame.copy(id = "game3", weekId = "2025-week-03", weekNumber = 3)))
+        val vm = viewModel()
+        vm.onWeekSelected(NflSeasonCalendar.indexOf(SeasonType.REGULAR, 3))
+
+        current.value = week(testGame.copy(weekId = "2025-week-13", weekNumber = 13))
+
+        assertEquals(NflSeasonCalendar.indexOf(SeasonType.REGULAR, 3), vm.selectedWeekIndex.value)
+        assertEquals(NflSeasonCalendar.indexOf(SeasonType.REGULAR, 13), vm.currentWeekIndex.value)
+    }
+
+    @Test
+    fun `score updates arrive without refreshing`() = runTest(coroutineRule.dispatcher) {
+        val live = MutableStateFlow(week(testGame))
+        every { observeWeekUseCase(SeasonType.REGULAR, 12) } returns live
+        val vm = viewModel()
+
+        live.value = week(testGame.copy(status = GameStatus.IN_PROGRESS, homeScore = 7, awayScore = 3))
+
+        val item = (vm.uiState.value as PickUiState.Success).items.single()
+        assertEquals(7, item.game.homeScore)
+        assertTrue(item.isLocked)
+    }
+
+    @Test
+    fun `updateLocks locks a game once its kickoff passes`() = runTest(coroutineRule.dispatcher) {
+        val vm = viewModel()
+
+        vm.updateLocks(now = Long.MAX_VALUE)
+
+        assertTrue((vm.uiState.value as PickUiState.Success).items.single().isLocked)
     }
 
     @Test
     fun `onWeekSelected maps the HOF tab to ESPN preseason week 1 and logs it`() = runTest(coroutineRule.dispatcher) {
-        coEvery { getGamesForWeekUseCase(SeasonType.PRESEASON, 1) } returns
-            listOf(testGame.copy(weekId = "2025-pre-week-01", seasonType = SeasonType.PRESEASON, weekNumber = 1))
+        every { observeWeekUseCase(SeasonType.PRESEASON, 1) } returns flowOf(week(testGame.copy(weekId = "2025-pre-week-01", seasonType = SeasonType.PRESEASON, weekNumber = 1)))
 
         val vm = viewModel()
         vm.onWeekSelected(0)
 
-        coVerify(exactly = 1) { getGamesForWeekUseCase(SeasonType.PRESEASON, 1) }
+        verify(exactly = 1) { observeWeekUseCase(SeasonType.PRESEASON, 1) }
         verify { logger.logEvent(match { it.name == "week_tab_selected" && it.params["week_number"] == 1 }) }
     }
 
     @Test
     fun `onWeekSelected maps the Super Bowl tab to ESPN postseason week 5`() = runTest(coroutineRule.dispatcher) {
-        coEvery { getGamesForWeekUseCase(SeasonType.POSTSEASON, 5) } returns
-            listOf(testGame.copy(weekId = "2026-week-05", seasonType = SeasonType.POSTSEASON, weekNumber = 5))
+        every { observeWeekUseCase(SeasonType.POSTSEASON, 5) } returns flowOf(week(testGame.copy(weekId = "2026-week-05", seasonType = SeasonType.POSTSEASON, weekNumber = 5)))
 
         val vm = viewModel()
         vm.onWeekSelected(NflSeasonCalendar.indexOf(SeasonType.POSTSEASON, 5))
 
-        coVerify(exactly = 1) { getGamesForWeekUseCase(SeasonType.POSTSEASON, 5) }
+        verify(exactly = 1) { observeWeekUseCase(SeasonType.POSTSEASON, 5) }
     }
 
     @Test
     fun `submitPick uses the weekId of the selected week, not the current week`() = runTest(coroutineRule.dispatcher) {
         val otherWeekGame = testGame.copy(id = "game3", weekId = "2025-week-03", weekNumber = 3)
-        coEvery { getGamesForWeekUseCase(SeasonType.REGULAR, 3) } returns listOf(otherWeekGame)
+        every { observeWeekUseCase(SeasonType.REGULAR, 3) } returns flowOf(week(otherWeekGame))
         coEvery { submitPickUseCase(any(), any(), any(), any(), any(), any(), any()) } just Runs
 
         val vm = viewModel()
@@ -305,27 +354,29 @@ class PickViewModelTest {
     }
 
     @Test
-    fun `returning to an already loaded week shows it without a Loading state`() = runTest(coroutineRule.dispatcher) {
+    fun `returning to a visited week shows that week again`() = runTest(coroutineRule.dispatcher) {
         val otherWeekGame = testGame.copy(id = "game3", weekId = "2025-week-03", weekNumber = 3)
-        coEvery { getGamesForWeekUseCase(SeasonType.REGULAR, 3) } returns listOf(otherWeekGame)
+        every { observeWeekUseCase(SeasonType.REGULAR, 3) } returns flowOf(week(otherWeekGame))
         val otherIndex = NflSeasonCalendar.indexOf(SeasonType.REGULAR, 3)
 
         val vm = viewModel()
         val homeIndex = vm.selectedWeekIndex.value
 
-        vm.onWeekSelected(otherIndex)  // primera visita — cachea
-        vm.onWeekSelected(homeIndex)   // vuelve a la semana inicial (ya cacheada por init)
-        vm.onWeekSelected(otherIndex)  // vuelve — debe salir de la cache, sin Loading
+        vm.onWeekSelected(otherIndex)
+        vm.onWeekSelected(homeIndex)   // vuelve a la semana inicial
+        vm.onWeekSelected(otherIndex)
 
         val state = vm.uiState.value as PickUiState.Success
         assertEquals("2025-week-03", state.weekId)
     }
 
     @Test
-    fun `an optimistic pick survives switching tabs away and back`() = runTest(coroutineRule.dispatcher) {
+    fun `a stored pick is shown again after switching tabs away and back`() = runTest(coroutineRule.dispatcher) {
         val otherWeekGame = testGame.copy(id = "game3", weekId = "2025-week-03", weekNumber = 3)
-        coEvery { getGamesForWeekUseCase(SeasonType.REGULAR, 3) } returns listOf(otherWeekGame)
-        coEvery { submitPickUseCase(any(), any(), any(), any(), any(), any(), any()) } just Runs
+        every { observeWeekUseCase(SeasonType.REGULAR, 3) } returns flowOf(week(otherWeekGame))
+        coEvery { submitPickUseCase(any(), any(), any(), any(), any(), any(), any()) } answers {
+            picks.value = mapOf("game3" to Pick("game3", "KC", null, null))
+        }
         val otherIndex = NflSeasonCalendar.indexOf(SeasonType.REGULAR, 3)
 
         val vm = viewModel()
@@ -343,8 +394,9 @@ class PickViewModelTest {
     @Test
     fun `loadData after an error retries the selected week, not the current one`() = runTest(coroutineRule.dispatcher) {
         val otherIndex = NflSeasonCalendar.indexOf(SeasonType.REGULAR, 3)
-        coEvery { getGamesForWeekUseCase(SeasonType.REGULAR, 3) } throws RuntimeException("network down") andThen
-            listOf(testGame.copy(id = "game3", weekId = "2025-week-03", weekNumber = 3))
+        every { observeWeekUseCase(SeasonType.REGULAR, 3) } returns
+            flow { throw RuntimeException("network down") } andThen
+            flowOf(week(testGame.copy(id = "game3", weekId = "2025-week-03", weekNumber = 3)))
 
         val vm = viewModel()
         vm.onWeekSelected(otherIndex)   // falla -> Error
@@ -353,7 +405,7 @@ class PickViewModelTest {
         vm.loadData()   // Retry
 
         assertTrue(vm.uiState.value is PickUiState.Success)
-        coVerify(exactly = 2) { getGamesForWeekUseCase(SeasonType.REGULAR, 3) }
+        verify(exactly = 2) { observeWeekUseCase(SeasonType.REGULAR, 3) }
     }
 
     @Test
@@ -363,7 +415,7 @@ class PickViewModelTest {
         assertFalse(vm.weekTabsVisible)
         vm.onWeekSelected(5)
 
-        coVerify(exactly = 0) { getGamesForWeekUseCase(any(), any()) }
+        verify(exactly = 0) { observeWeekUseCase(any(), any()) }
     }
 
     @Test
@@ -376,18 +428,35 @@ class PickViewModelTest {
         val state = vm.uiState.value as PickUiState.Success
         assertFalse(state.isRefreshing)
         assertEquals(initialItems, state.items)
-        coVerify(exactly = 1) { getGamesForWeekUseCase(SeasonType.REGULAR, 12) }
+        // una suscripción al entrar y otra al refrescar
+        verify(exactly = 2) { observeWeekUseCase(SeasonType.REGULAR, 12) }
         verify { logger.logEvent(match { it.name == "pick_refresh" && it.params["trigger"] == "manual" }) }
     }
 
     @Test
-    fun `auto-refresh failure logs pick_auto_refresh_failed and never logs pick_refresh`() = runTest(coroutineRule.dispatcher) {
+    fun `a listener failure over loaded data keeps it and logs pick_auto_refresh_failed`() = runTest(coroutineRule.dispatcher) {
+        val scores = MutableStateFlow(0)
+        every { observeWeekUseCase(SeasonType.REGULAR, 12) } returns scores.map {
+            if (it > 0) throw RuntimeException("listener down")
+            week(testGame)
+        }
         val vm = viewModel()
-        coEvery { getGamesForWeekUseCase(SeasonType.REGULAR, 12) } throws RuntimeException("espn down")
 
-        vm.refresh(manual = false)
+        scores.value = 1
 
+        assertTrue(vm.uiState.value is PickUiState.Success)
         verify { logger.logEvent(match { it.name == "pick_auto_refresh_failed" && it.params["group_id"] == "real-group-1" }) }
         verify(exactly = 0) { logger.logEvent(match { it.name == "pick_refresh" }) }
+    }
+
+    @Test
+    fun `a newer current week replaces a stale cached one until the user chooses a tab`() = runTest(coroutineRule.dispatcher) {
+        val current = MutableStateFlow(week(testGame))
+        every { currentWeekUseCase(any()) } returns current
+        val vm = viewModel()
+
+        current.value = week(testGame.copy(weekId = "2025-week-13", weekNumber = 13))
+
+        assertEquals(NflSeasonCalendar.indexOf(SeasonType.REGULAR, 13), vm.selectedWeekIndex.value)
     }
 }

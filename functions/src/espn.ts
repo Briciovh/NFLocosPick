@@ -40,8 +40,9 @@ export interface FinishedGame {
 export function computeWinners(games: FinishedGame[]): Map<string, string | null> {
   const winners = new Map<string, string | null>();
   for (const game of games.filter((g) => g.status === "FINAL")) {
-    const home = game.homeScore ?? 0;
-    const away = game.awayScore ?? 0;
+    const { homeScore: home, awayScore: away } = game;
+    // Sin marcador no se puntúa: el resultado no se vuelve a calcular.
+    if (home == null || away == null) continue;
     const winner =
       home > away ? game.homeTeamAbbr : away > home ? game.awayTeamAbbr : null;
     winners.set(game.id, winner);

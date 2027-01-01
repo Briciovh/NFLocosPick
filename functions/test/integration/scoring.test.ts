@@ -161,4 +161,14 @@ describe("scoreGroupForWeek (Firestore emulator)", () => {
 
     expect((await standingRef("u1").get()).data()).toMatchObject({ totalPoints: 1, hidden: true, hiddenAt: 5 });
   });
+
+  it("ignores a malformed pick without failing the rest of the group", async () => {
+    await picksRef("bad").set({ g1: null });
+    await picksRef("u1").set({ g1: { pickedTeam: "KC" } });
+
+    await scoreGroupForWeek(GROUP, WEEK, ["bad", "u1"], new Map([["g1", "KC"]]));
+
+    expect((await standingRef("u1").get()).data()!.totalPoints).toBe(1);
+    expect((await standingRef("bad").get()).data()!.totalPoints).toBe(0);
+  });
 });

@@ -4,10 +4,10 @@ import { computeWinners } from "./espn";
 import { MetaDoc, WeekDoc } from "./nflSync";
 import { scoreGroupForWeek } from "./scoring";
 
-/** true si algún partido pasó a FINAL en esta escritura. */
+/** true si algún partido pasó a FINAL (con marcador) en esta escritura. */
 export function hasNewFinals(before: WeekDoc | undefined, after: WeekDoc | undefined): boolean {
-  const alreadyFinal = new Set(before?.games.filter((g) => g.status === "FINAL").map((g) => g.id));
-  return after?.games.some((g) => g.status === "FINAL" && !alreadyFinal.has(g.id)) ?? false;
+  const alreadyDecided = computeWinners(before?.games ?? []);
+  return [...computeWinners(after?.games ?? []).keys()].some((id) => !alreadyDecided.has(id));
 }
 
 // Se lee el documento actual (no el del evento): los eventos pueden llegar en desorden.
@@ -15,7 +15,7 @@ async function readFinishedWeek(weekDocId: string) {
   const snap = await getFirestore().collection("nflWeeks").doc(weekDocId).get();
   const week = snap.data() as WeekDoc | undefined;
   if (!week?.weekId) return undefined;
-  const winners = computeWinners(week.games);
+  const winners = computeWinners(week.games ?? []);
   return winners.size > 0 ? { weekId: week.weekId, winners } : undefined;
 }
 

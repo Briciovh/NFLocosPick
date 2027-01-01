@@ -85,8 +85,8 @@ describe("computeWinners (parity with ScoreWeekPicksUseCase)", () => {
     expect([...winners.keys()]).toEqual(["final"]);
   });
 
-  it("treats a missing score as 0", () => {
+  it("skips a FINAL game without score instead of guessing a result", () => {
     const winners = computeWinners([game({ id: "n", homeScore: 3, awayScore: null })]);
-    expect(winners.get("n")).toBe("KC");
+    expect(winners.has("n")).toBe(false);
   });
 });

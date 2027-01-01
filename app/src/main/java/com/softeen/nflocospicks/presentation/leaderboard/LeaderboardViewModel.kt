@@ -16,24 +16,28 @@ import com.softeen.nflocospicks.domain.repository.UserPreferencesRepository
 import com.softeen.nflocospicks.domain.repository.UserRepository
 import com.softeen.nflocospicks.analytics.AppEvent
 import com.softeen.nflocospicks.analytics.AppLogger
-import com.softeen.nflocospicks.domain.usecase.GetCurrentWeekGamesUseCase
+import com.softeen.nflocospicks.domain.usecase.ObserveCurrentWeekUseCase
 import com.softeen.nflocospicks.domain.usecase.GetLeaderboardUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
+
+private const val SEASON_DETECTION_TIMEOUT_MS = 3_000L
 
 @HiltViewModel
 class LeaderboardViewModel @Inject constructor(
     savedStateHandle:                SavedStateHandle,
     private val getLeaderboardUseCase: GetLeaderboardUseCase,
-    private val getCurrentWeekGamesUseCase: GetCurrentWeekGamesUseCase,
+    private val observeCurrentWeekUseCase: ObserveCurrentWeekUseCase,
     private val userRepository:        UserRepository,
     private val groupRepository:       GroupRepository,
     private val preferencesRepository: UserPreferencesRepository,
@@ -73,9 +77,11 @@ class LeaderboardViewModel @Inject constructor(
 
     private fun detectCurrentSeasonType() {
         viewModelScope.launch {
-            val detected = runCatching { getCurrentWeekGamesUseCase(groupId) }
+            // Espera corta: el leaderboard no debe quedarse cargando por el calendario.
+            val detected = runCatching {
+                withTimeoutOrNull(SEASON_DETECTION_TIMEOUT_MS) { observeCurrentWeekUseCase(groupId).first() }
+            }
                 .getOrNull()
-                ?.firstOrNull()
                 ?.seasonType
                 ?.takeIf { it != SeasonType.POSTSEASON }
                 ?: SeasonType.REGULAR

@@ -1,8 +1,11 @@
 package com.softeen.nflocospicks.data.repository
 
 import com.softeen.nflocospicks.data.remote.firebase.FirebasePickDataSource
+import com.softeen.nflocospicks.data.remote.firebase.legacyWeekId
 import com.softeen.nflocospicks.domain.model.Pick
 import com.softeen.nflocospicks.domain.repository.PickRepository
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import javax.inject.Inject
 
 class PickRepositoryImpl @Inject constructor(
@@ -17,10 +20,14 @@ class PickRepositoryImpl @Inject constructor(
         teamAbbr: String
     ) = dataSource.submitPick(groupId, weekId, userId, gameId, teamAbbr)
 
-    override suspend fun getPicksForWeek(
+    override fun observeWeekPicks(
         groupId: String,
         weekId: String,
         userId: String
-    ): Map<String, Pick> =
-        dataSource.getPicksForWeek(groupId, weekId, userId)
+    ): Flow<Map<String, Pick>> {
+        val picks = dataSource.observePicksForWeek(groupId, weekId, userId)
+        val legacy = legacyWeekId(weekId) ?: return picks
+        // Si un partido está en ambos IDs gana el nuevo.
+        return combine(dataSource.observePicksForWeek(groupId, legacy, userId), picks) { old, new -> old + new }
+    }
 }
